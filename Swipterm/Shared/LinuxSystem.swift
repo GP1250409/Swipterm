@@ -664,6 +664,12 @@ final class LinuxSystem {
                 self.location.reconcile()
             }
         }
+        center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                self.runtime?.reclaimMemory()
+                self.auxiliaryRuntime?.reclaimMemory()
+            }
+        }
         location.onBackgroundKeepAliveChange = {
             if self.location.isKeepingBackgroundAlive {
                 if self.isSuspended {
@@ -686,6 +692,10 @@ final class LinuxSystem {
         let wasInBackground = isInBackground
         isInBackground = true
         enqueuePowerUsageFlush(isBackground: wasInBackground)
+        if !isSuspended {
+            runtime?.reclaimMemory()
+            auxiliaryRuntime?.reclaimMemory()
+        }
         guard backgroundTaskID == .invalid else { return }
         backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "Swipterm.LinuxRuntime") {
             MainActor.assumeIsolated {
