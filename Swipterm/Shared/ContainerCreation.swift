@@ -17,6 +17,7 @@ final class ContainerCreation: Identifiable {
             let user: String
             let password: String?
             let software: ContainerSoftware
+            let kernel: ContainerKernel
         }
 
         case create(Creation)
@@ -124,7 +125,8 @@ final class ContainerCreation: Identifiable {
                 installedAt: Date(),
                 defaultUser: creation.user,
                 setupCompleted: false,
-                setup: ContainerSetup(password: creation.password, software: creation.software)
+                setup: ContainerSetup(password: creation.password, software: creation.software),
+                kernel: creation.kernel
             )
         case let .importArchive(url):
             source = try .localArchive(
@@ -249,13 +251,15 @@ final class ContainerCreation: Identifiable {
             if metadata.distributionID == nil {
                 metadata.distributionID = release?.distribution?.rawValue
             }
-            if case let .catalog(catalogRelease) = source {
-                guard let release else {
-                    throw KernelBootstrapError.unknownRelease
+            if metadata.effectiveKernel != .swipterm {
+                if case let .catalog(catalogRelease) = source {
+                    guard let release else {
+                        throw KernelBootstrapError.unknownRelease
+                    }
+                    try await installKernel(catalogRelease.distribution, release: release, into: builder, directory: directory, console: console)
+                } else if let release, let distribution = release.distribution, try !Self.hasKernel(in: builder) {
+                    try await installKernel(distribution, release: release, into: builder, directory: directory, console: console)
                 }
-                try await installKernel(catalogRelease.distribution, release: release, into: builder, directory: directory, console: console)
-            } else if let release, let distribution = release.distribution, try !Self.hasKernel(in: builder) {
-                try await installKernel(distribution, release: release, into: builder, directory: directory, console: console)
             }
             try Task.checkCancellation()
             try builder.write(JSONEncoder().encode(metadata.completed), to: ContainerStore.guestMetadataPath)
@@ -403,7 +407,7 @@ final class ContainerCreation: Identifiable {
                 throw store.runtime === runtime ? error : ContainerError.halted
             }
         } else {
-            try await system.withManagedRuntime(root: root, hostname: metadata.name) { runtime in
+            try await system.withManagedRuntime(root: root, kernel: metadata.effectiveKernel.runtimeKernel, hostname: metadata.name) { runtime in
                 console.appendStep(String(localized: "Starting Linux"))
                 do {
                     try await runtime.waitReady(timeout: LinuxSystem.loginTimeout)

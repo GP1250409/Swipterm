@@ -35,13 +35,22 @@ nonisolated enum ContainerError: LocalizedError {
 }
 
 nonisolated struct ContainerReadiness: Sendable {
+    let kernel: ContainerKernel
     let kernels: [String]
     let hasInit: Bool
     let hasDefaultUser: Bool
     let release: OSRelease?
 
     var isReady: Bool {
-        !kernels.isEmpty && hasInit && hasDefaultUser
+        let hasKernel = switch kernel {
+        case .swipterm:
+            true
+        case .distribution:
+            !kernels.isEmpty
+        case let .release(release):
+            kernels.contains(release)
+        }
+        return hasKernel && hasInit && hasDefaultUser
     }
 }
 
@@ -57,6 +66,11 @@ nonisolated struct ContainerMetadata: Codable, Equatable, Sendable {
     var defaultUser: String
     var setupCompleted: Bool
     var setup: ContainerSetup?
+    var kernel: ContainerKernel?
+
+    var effectiveKernel: ContainerKernel {
+        kernel ?? .distribution
+    }
 
     var distribution: LinuxDistribution? {
         distributionID.flatMap(LinuxDistribution.init(rawValue:))
@@ -171,8 +185,16 @@ final class ContainerStore {
         containers = containers.map { $0.id == container.id ? container : $0 }
     }
 
-    func createBlank(name: String, user: String) async throws -> LinuxContainer {
-        let metadata = ContainerMetadata(name: name, distributionID: nil, installedAt: Date(), defaultUser: user, setupCompleted: true, setup: nil)
+    func createBlank(name: String, user: String, kernel: ContainerKernel = .swipterm) async throws -> LinuxContainer {
+        let metadata = ContainerMetadata(
+            name: name,
+            distributionID: nil,
+            installedAt: Date(),
+            defaultUser: user,
+            setupCompleted: true,
+            setup: nil,
+            kernel: kernel
+        )
         let container = LinuxContainer(id: UUID().uuidString, metadata: metadata)
         let root = Self.rootURL(for: container.id)
         try await Task.detached {
@@ -222,10 +244,12 @@ final class ContainerStore {
             throw ContainerError.busy(container.metadata.name)
         }
         let user = container.metadata.defaultUser
+        let kernel = container.metadata.effectiveKernel
         return try await Task.detached {
             let root = Self.rootURL(for: container.id)
             let accounts = try LinuxRootImage.contents(of: "/etc/passwd", at: root).map { String(decoding: $0, as: UTF8.self) } ?? ""
             return try ContainerReadiness(
+                kernel: kernel,
                 kernels: LinuxRootImage.installedKernels(at: root),
                 hasInit: Self.hasSystemInit { try LinuxRootImage.contents(of: $0, at: root) },
                 hasDefaultUser: accounts.split(separator: "\n").contains { $0.hasPrefix(user + ":") },

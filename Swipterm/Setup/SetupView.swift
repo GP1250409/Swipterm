@@ -17,6 +17,7 @@ struct SetupDraft {
     var customFileURL: URL?
     var customRemoteURLText = ""
     var usesRootUser = false
+    var kernel = ContainerKernel.swipterm
     var username = ""
     var password = ""
     var software = ContainerSoftware(shell: .bash)
@@ -119,6 +120,10 @@ struct SetupView: View {
                 }
 
                 Section("Configuration") {
+                    Picker("Kernel", selection: clearingFocus($draft.kernel)) {
+                        Text(verbatim: "Swipterm").tag(ContainerKernel.swipterm)
+                        Text("Distribution").tag(ContainerKernel.distribution)
+                    }
                     if isInitialSetup {
                         #if DEBUG || SIDELOAD
                             JITRow()
@@ -453,7 +458,8 @@ struct SetupView: View {
                 containerName: LinuxContainer.sanitizedName(draft.containerName),
                 user: draft.usesRootUser ? "root" : draft.username.isEmpty ? Self.fallbackUsername : draft.username,
                 password: draft.password.isEmpty ? nil : draft.password,
-                software: software
+                software: software,
+                kernel: draft.kernel
             )))
         } catch {
             errorMessage = error.localizedDescription

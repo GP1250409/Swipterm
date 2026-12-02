@@ -1,5 +1,6 @@
 import Perception
 import SwiftUI
+import SwiptermKit
 
 struct ContainerView: View {
     let container: LinuxContainer
@@ -9,6 +10,7 @@ struct ContainerView: View {
     @Environment(ContainerStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var dataSize: Int64?
+    @State private var installedKernels: [String] = []
     @State private var isConfirmingExport = false
     @State private var isConfirmingDelete = false
     @State private var exportTask: Task<Void, Never>?
@@ -17,6 +19,7 @@ struct ContainerView: View {
     @State private var failure: Failure?
     @State private var isPresentingFailure = false
     @State private var isPresentingExportAlert = false
+    @State private var isPromptingRestart = false
 
     private struct Failure {
         let title: LocalizedStringKey
@@ -54,6 +57,29 @@ struct ContainerView: View {
                         }
                     case .exporting, nil:
                         EmptyView()
+                    }
+                }
+                Section {
+                    let selectedKernel = container.metadata.effectiveKernel
+                    let releases: [String] = if case let .release(release) = selectedKernel, !installedKernels.contains(release) {
+                        [release] + installedKernels
+                    } else {
+                        installedKernels
+                    }
+                    Picker("Kernel", selection: Binding {
+                        selectedKernel
+                    } set: { kernel in
+                        updateKernel(kernel)
+                    }) {
+                        Text(verbatim: "Swipterm").tag(ContainerKernel.swipterm)
+                        Text("Distribution").tag(ContainerKernel.distribution)
+                        if !releases.isEmpty {
+                            Section {
+                                ForEach(releases, id: \.self) { release in
+                                    Text(verbatim: release).tag(ContainerKernel.release(release))
+                                }
+                            }
+                        }
                     }
                 }
                 Section("Actions") {
@@ -123,12 +149,38 @@ struct ContainerView: View {
             } onCancellation: {
                 try! FileManager.default.removeItem(at: exportedArchiveURL!)
             }
+            .restartRequiredAlert(isPresented: $isPromptingRestart) {
+                dismissSettings()
+                system.restart()
+            }
             .alert(failure?.title ?? "", isPresented: $isPresentingFailure, presenting: failure) { _ in
             } message: { failure in
                 Text(failure.message)
             }
             .task {
-                dataSize = await Task.detached(priority: .utility) { ContainerStore.dataSize(of: container) }.value
+                let (size, kernels) = await Task.detached(priority: .utility) {
+                    let size = ContainerStore.dataSize(of: container)
+                    let kernels = (try? LinuxRootImage.installedKernels(at: ContainerStore.rootURL(for: container.id))) ?? []
+                    return (size, kernels)
+                }.value
+                dataSize = size
+                installedKernels = kernels
+            }
+        }
+    }
+
+    private func updateKernel(_ kernel: ContainerKernel) {
+        var container = container
+        container.metadata.kernel = kernel
+        Task { [container] in
+            do {
+                try await store.update(container)
+                if container.id == store.activeContainerID, system.state == .running {
+                    isPromptingRestart = true
+                }
+            } catch {
+                failure = Failure(title: "Couldn’t Change Kernel", message: error.localizedDescription)
+                isPresentingFailure = true
             }
         }
     }

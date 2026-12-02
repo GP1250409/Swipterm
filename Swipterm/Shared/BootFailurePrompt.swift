@@ -90,7 +90,7 @@ private struct BootFailureSheet: View {
                     WithPerceptionTracking {
                         switch route {
                         case .kernels:
-                            BootRecoveryKernelsView(releases: failure.kernelAlternatives)
+                            BootRecoveryKernelsView(kernels: failure.kernelAlternatives)
                                 .modifier(FormHeightReaderModifier(formHeight: $kernelsHeight, navBarHeight: $navBarHeight))
                         case .containers:
                             BootRecoveryContainersView {
@@ -131,17 +131,31 @@ private struct BootFailureSheet: View {
 }
 
 private struct BootRecoveryKernelsView: View {
-    let releases: [String]
+    let kernels: [ContainerKernel]
 
     @Environment(LinuxSystem.self) private var system
+    @Environment(ContainerStore.self) private var store
 
     var body: some View {
         Form {
-            ForEach(releases, id: \.self) { release in
+            ForEach(kernels, id: \.self) { kernel in
                 Button {
-                    system.restart(kernel: .release(release))
+                    if var container = store.activeContainer, container.metadata.effectiveKernel != kernel {
+                        container.metadata.kernel = kernel
+                        Task { [container] in
+                            try? await store.update(container)
+                        }
+                    }
+                    system.restart(kernel: kernel)
                 } label: {
-                    Text(release)
+                    switch kernel {
+                    case .swipterm:
+                        Text(verbatim: "Swipterm")
+                    case .distribution:
+                        Text("Distribution")
+                    case let .release(release):
+                        Text(verbatim: release)
+                    }
                 }
             }
         }

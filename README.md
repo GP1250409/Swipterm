@@ -80,11 +80,11 @@ To run in the background using low-precision location (which does not actually a
 
 | Benchmark                                     | Swipterm (with JIT) | Swipterm | iSH-arm64           | iSH                  |
 |-----------------------------------------------|---------------------|----------|---------------------|----------------------|
-| Lua 5.4.9 (`make -j6`)                        | **15.53s**          | 38.46s   | 39.86s              | 88.21s               |
-| Git 2.52.0 (`tar -xf` + `git add`)            | **6.14s**           | 14.11s   | 19.52s              | 48.38s               |
-| sing-box 1.14.4 (`go build -p 6`, cold cache) | **168.61s**         | 344.03s  | Crashed (`SIGSEGV`) | Crashed (`SIGSEGV`)  |
-| Ninja 1.12.1 (CMake Release, `-j6`)           | **42.55s**          | 103.35s  | 126.15s             | Crashed (`SIGILL`)   |
-| ripgrep 14.1.1 (`cargo build --release -j6`)  | **571.75s**         | 939.73s  | Crashed (`ENOMEM`)  | Crashed (Cargo hang) |
+| Lua 5.4.9 (`make -j6`)                        | **10.39s**          | 26.60s   | 39.86s              | 88.21s               |
+| Git 2.52.0 (`tar -xf` + `git add`)            | **3.44s**           | 6.06s    | 19.52s              | 48.38s               |
+| sing-box 1.14.4 (`go build -p 6`, cold cache) | **138.03s**         | 291.38s  | Crashed (`SIGSEGV`) | Crashed (`SIGSEGV`)  |
+| Ninja 1.12.1 (CMake Release, `-j6`)           | **32.71s**          | 82.40s   | 126.15s             | Crashed (`SIGILL`)   |
+| ripgrep 14.1.1 (`cargo build --release -j6`)  | **416.14s**         | 773.68s  | Crashed (`ENOMEM`)  | Crashed (Cargo hang) |
 
 ## License
 

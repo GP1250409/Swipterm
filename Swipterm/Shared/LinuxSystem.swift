@@ -22,7 +22,7 @@ final class LinuxSystem {
     struct BootFailure: Equatable, Identifiable {
         let id = UUID()
         let message: String
-        let kernelAlternatives: [String]
+        let kernelAlternatives: [ContainerKernel]
     }
 
     struct SessionHandle: Sendable {
@@ -140,7 +140,7 @@ final class LinuxSystem {
         }
     #endif
 
-    func restart(kernel: LinuxRuntime.Configuration.Kernel = .installed) {
+    func restart(kernel: ContainerKernel? = nil) {
         let generation = beginOperation()
         console = ConsoleBuffer()
         tearDownInBackground(detachRuntimeForShutdown())
@@ -218,13 +218,14 @@ final class LinuxSystem {
 
     func withManagedRuntime<Result>(
         root: URL,
+        kernel: LinuxRuntime.Configuration.Kernel,
         hostname: String,
         _ body: (LinuxRuntime) async throws -> Result
     ) async throws -> Result {
         await acquireMachine()
         defer { releaseMachine() }
         try Task.checkCancellation()
-        let configuration = LinuxRuntime.Configuration(root: root, initMode: .managed, hostname: hostname)
+        let configuration = LinuxRuntime.Configuration(root: root, initMode: .managed, kernel: kernel, hostname: hostname)
         let managed = try await LinuxRuntime.boot(configuration) { runtime in
             try await runtime.fileSystem.writeFile("/etc/hostname", contents: Data("\(hostname)\n".utf8), permissions: 0o644)
         }
@@ -535,13 +536,14 @@ final class LinuxSystem {
 
     private func bootInstalledRoot(
         _ container: LinuxContainer,
-        kernel: LinuxRuntime.Configuration.Kernel = .installed,
+        kernel: ContainerKernel? = nil,
         generation: UInt64
     ) async {
+        let runtimeKernel = (kernel ?? container.metadata.effectiveKernel).runtimeKernel
         console = ConsoleBuffer()
         state = .booting
         do {
-            try await bootRoot(container, kernel: kernel, generation: generation)
+            try await bootRoot(container, kernel: runtimeKernel, generation: generation)
             store.runtime = runtime
             state = .running
             startUsageSampling()
@@ -552,9 +554,9 @@ final class LinuxSystem {
             console = ConsoleBuffer()
             await shutDownDetachedRuntime()
             guard self.generation == generation else { return }
-            let alternatives = await Task.detached { Self.kernelAlternatives(in: container, excluding: kernel) }.value
+            let alternatives = await Task.detached { Self.kernelAlternatives(in: container, excluding: runtimeKernel) }.value
             guard self.generation == generation else { return }
-            state = .failed(BootFailure(message: Self.failureMessage(error, kernelAlternatives: alternatives), kernelAlternatives: alternatives))
+            state = .failed(BootFailure(message: error.localizedDescription, kernelAlternatives: alternatives))
         }
     }
 
@@ -589,23 +591,21 @@ final class LinuxSystem {
         }
     }
 
-    private nonisolated static func failureMessage(_ error: any Error, kernelAlternatives: [String]) -> String {
-        guard error is LinuxRuntime.KernelUnavailableError, kernelAlternatives.isEmpty else {
-            return error.localizedDescription
+    private nonisolated static func kernelAlternatives(
+        in container: LinuxContainer,
+        excluding kernel: LinuxRuntime.Configuration.Kernel
+    ) -> [ContainerKernel] {
+        let releases = (try? LinuxRootImage.installedKernels(at: ContainerStore.rootURL(for: container.id))) ?? []
+        let failed: ContainerKernel? = switch kernel {
+        case .installed:
+            releases.first.map(ContainerKernel.release)
+        case let .release(release):
+            .release(release)
+        case .native:
+            .swipterm
         }
-        let message = String(localized: "This system has no kernel that can boot on this device. Use an archive that includes a 4K- or 16K-page ARM64 kernel.")
-        return message + "\n\n" + error.localizedDescription
-    }
-
-    private nonisolated static func kernelAlternatives(in container: LinuxContainer, excluding kernel: LinuxRuntime.Configuration.Kernel) -> [String] {
-        guard let kernels = try? LinuxRootImage.installedKernels(at: ContainerStore.rootURL(for: container.id)) else {
-            return []
-        }
-        let release: String? = switch kernel {
-        case .installed: kernels.first
-        case let .release(release): release
-        }
-        return kernels.filter { $0 != release }
+        let kernels = [.swipterm] + releases.map(ContainerKernel.release)
+        return kernels.filter { $0 != failed }
     }
 
     private func waitForBootHalt(_ boot: UInt64) async {
@@ -664,12 +664,6 @@ final class LinuxSystem {
                 self.location.reconcile()
             }
         }
-        center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated {
-                self.runtime?.reclaimMemory()
-                self.auxiliaryRuntime?.reclaimMemory()
-            }
-        }
         location.onBackgroundKeepAliveChange = {
             if self.location.isKeepingBackgroundAlive {
                 if self.isSuspended {
@@ -692,10 +686,6 @@ final class LinuxSystem {
         let wasInBackground = isInBackground
         isInBackground = true
         enqueuePowerUsageFlush(isBackground: wasInBackground)
-        if !isSuspended {
-            runtime?.reclaimMemory()
-            auxiliaryRuntime?.reclaimMemory()
-        }
         guard backgroundTaskID == .invalid else { return }
         backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "Swipterm.LinuxRuntime") {
             MainActor.assumeIsolated {

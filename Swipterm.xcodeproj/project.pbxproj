@@ -12,6 +12,7 @@
 		5D0000000000000000000203 /* GhosttyTheme in Frameworks */ = {isa = PBXBuildFile; productRef = 5D0000000000000000000A03 /* GhosttyTheme */; };
 		5D0000000000000000000204 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = 5D0000000000000000000A07 /* GRDB */; };
 		5D0000000000000000000205 /* Perception in Frameworks */ = {isa = PBXBuildFile; productRef = 5D0000000000000000000A09 /* Perception */; };
+		5D0000000000000000000206 /* SwiptermKernel in Frameworks */ = {isa = PBXBuildFile; productRef = 5D0000000000000000000A0B /* SwiptermKernel */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -67,6 +68,7 @@
 				5D0000000000000000000203 /* GhosttyTheme in Frameworks */,
 				5D0000000000000000000204 /* GRDB in Frameworks */,
 				5D0000000000000000000205 /* Perception in Frameworks */,
+				5D0000000000000000000206 /* SwiptermKernel in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -123,6 +125,7 @@
 				5D0000000000000000000A05 /* SwiptermKit */,
 				5D0000000000000000000A07 /* GRDB */,
 				5D0000000000000000000A09 /* Perception */,
+				5D0000000000000000000A0B /* SwiptermKernel */,
 			);
 			productName = Swipterm;
 			productReference = 5D0000000000000000000101 /* Swipterm.app */;
@@ -403,6 +406,7 @@
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(SWIPTERM_BUILD_CONDITION) $(inherited)";
 				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIPTERM_BUILD_CONDITION = "";
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
@@ -571,7 +575,7 @@
 			repositoryURL = "https://github.com/swipt-automation/SwiptermKit";
 			requirement = {
 				kind = upToNextMinorVersion;
-				minimumVersion = 0.2.2026112902;
+				minimumVersion = 0.2.2026120203;
 			};
 		};
 		5D0000000000000000000A06 /* XCRemoteSwiftPackageReference "GRDB" */ = {
@@ -617,6 +621,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5D0000000000000000000A08 /* XCRemoteSwiftPackageReference "swift-perception" */;
 			productName = Perception;
+		};
+		5D0000000000000000000A0B /* SwiptermKernel */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5D0000000000000000000A04 /* XCRemoteSwiftPackageReference "SwiptermKit" */;
+			productName = SwiptermKernel;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -26,6 +26,7 @@ nonisolated extension HostCommands {
             ("--url", "<url>", "A root file system archive", ""),
         ]),
         ("options", [
+            ("--kernel", "<kernel>", "Kernel to boot", ": swipterm, distribution (default: swipterm)"),
             ("--user", "<name>", "Default user", " (default: root)"),
             ("--password", "<password>", "Password of the default user", ""),
         ]),
@@ -110,6 +111,8 @@ nonisolated extension HostCommands {
                 let candidates: [(value: String, description: String)] = switch words[words.count - 2] {
                 case "--distribution":
                     LinuxDistribution.allCases.map { ($0.rawValue, $0.displayName) }
+                case "--kernel":
+                    [("swipterm", "Swipterm kernel"), ("distribution", "Distribution kernel")]
                 case "--shell":
                     LoginShell.allCases.map { ($0.rawValue, $0.displayName) }
                 case "--tool":
@@ -172,6 +175,7 @@ nonisolated extension HostCommands {
         var url: String?
         var user = "root"
         var password: String?
+        var kernel = ContainerKernel.swipterm
         var shell: LoginShell?
         var software = ContainerSoftware()
         var sshPort: String?
@@ -203,6 +207,16 @@ nonisolated extension HostCommands {
                 user = try value(for: argument)
             case "--password":
                 password = try value(for: argument)
+            case "--kernel":
+                let selection = try value(for: argument)
+                switch selection {
+                case "swipterm":
+                    kernel = .swipterm
+                case "distribution":
+                    kernel = .distribution
+                default:
+                    throw Failure(message: "unknown kernel: \(selection)\n\(Self.createUsage)", status: 2)
+                }
             case "--shell":
                 let name = try value(for: argument)
                 guard let loginShell = LoginShell(rawValue: name) else {
@@ -254,7 +268,7 @@ nonisolated extension HostCommands {
             guard shell == nil, software == ContainerSoftware(), !hasSSH else {
                 throw Failure(message: "software and SSH options require --distribution or --url", status: 2)
             }
-            _ = try await store.createBlank(name: name, user: user)
+            _ = try await store.createBlank(name: name, user: user, kernel: kernel)
             try await invocation.standardOutput.write(Data("""
             Created \(name) with an empty disk.
             Install a system on it with: swipterm container mount --rw \(name)
@@ -352,7 +366,8 @@ nonisolated extension HostCommands {
             containerName: name,
             user: user,
             password: password,
-            software: software
+            software: software,
+            kernel: kernel
         ))
         let (output, continuation) = AsyncStream.makeStream(of: Data.self)
         let creation = try await MainActor.run {
@@ -383,10 +398,20 @@ nonisolated extension HostCommands {
         var container = try await resolve(Self.single(arguments, command: "check"))
         let readiness = try await store.readiness(of: container)
         let user = container.metadata.defaultUser
-        let lines = [
+        let kernelLine = switch readiness.kernel {
+        case .swipterm:
+            "kernel: Swipterm"
+        case .distribution:
             readiness.kernels.isEmpty
                 ? "kernel: missing; install an ARM64 kernel package with its modules"
-                : "kernel: \(readiness.kernels.joined(separator: ", "))",
+                : "kernel: \(readiness.kernels.joined(separator: ", "))"
+        case let .release(release):
+            readiness.kernels.contains(release)
+                ? "kernel: \(release)"
+                : "kernel: \(release) is missing"
+        }
+        let lines = [
+            kernelLine,
             readiness.hasInit ? "init: /sbin/init" : "init: /sbin/init is missing; install an init system",
             readiness.hasDefaultUser ? "user: \(user)" : "user: \(user) is missing from /etc/passwd",
             readiness.isReady ? "\(container.metadata.name) can be activated in Settings." : "\(container.metadata.name) can’t start yet.",
