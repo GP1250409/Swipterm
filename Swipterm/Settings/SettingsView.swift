@@ -6,7 +6,7 @@ struct SettingsView: View {
     @Environment(ContainerStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @Environment(HostLocation.self) private var location
-    @Environment(\.dismiss) private var dismiss
+    let dismiss: () -> Void
     @State private var path: [ContainerRoute] = []
     @State private var isImportingContainer = false
 

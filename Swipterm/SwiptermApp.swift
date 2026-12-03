@@ -79,7 +79,7 @@ private struct ContentView: View {
                 }
             }
             .sheet(isPresented: $showSettings) {
-                SettingsView()
+                SettingsView { showSettings = false }
             }
             .modifier(KeepScreenAwakeModifier(
                 isRequired: system.state == .shuttingDown || containers.creations.contains { $0.state == .running } || !containers.exportProgress.isEmpty

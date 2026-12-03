@@ -105,7 +105,7 @@ private struct ContainerBadge<Foreground: ShapeStyle, Background: ShapeStyle>: V
 
 struct ContainerDestinationModifier: ViewModifier {
     @Binding var path: [ContainerRoute]
-    let dismissSettings: DismissAction
+    let dismissSettings: () -> Void
 
     @Environment(ContainerStore.self) private var store
     @State private var draft = SetupDraft()

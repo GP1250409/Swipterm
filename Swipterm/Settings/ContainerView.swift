@@ -4,7 +4,7 @@ import SwiptermKit
 
 struct ContainerView: View {
     let container: LinuxContainer
-    let dismissSettings: DismissAction
+    let dismissSettings: () -> Void
 
     @Environment(LinuxSystem.self) private var system
     @Environment(ContainerStore.self) private var store
