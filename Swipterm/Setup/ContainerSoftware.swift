@@ -73,13 +73,6 @@ nonisolated enum DeveloperTool: String, Codable, CaseIterable, Sendable {
         case .rust: String(localized: "Rust")
         }
     }
-
-    var isJavaScriptPackageManager: Bool {
-        switch self {
-        case .npm, .pnpm, .bun: true
-        default: false
-        }
-    }
 }
 
 nonisolated enum CodingAgent: String, Codable, CaseIterable, Sendable {
@@ -102,10 +95,6 @@ nonisolated enum CodingAgent: String, Codable, CaseIterable, Sendable {
         case .antigravity: "agy"
         }
     }
-
-    var isJavaScriptPackage: Bool {
-        self == .claudeCode
-    }
 }
 
 nonisolated struct ContainerSoftware: Codable, Equatable, Sendable {
@@ -113,10 +102,6 @@ nonisolated struct ContainerSoftware: Codable, Equatable, Sendable {
     var ssh: SSHServer?
     var developerTools: Set<DeveloperTool> = []
     var agents: Set<CodingAgent> = []
-
-    var installedDeveloperTools: Set<DeveloperTool> {
-        agents.contains(where: \.isJavaScriptPackage) ? developerTools.union([.node]) : developerTools
-    }
 
     mutating func setDeveloperTool(_ tool: DeveloperTool, isEnabled: Bool) {
         if isEnabled {
@@ -140,19 +125,13 @@ nonisolated struct ContainerSoftware: Codable, Equatable, Sendable {
                 break
             }
         }
-        if !developerTools.contains(where: \.isJavaScriptPackageManager) {
-            agents = agents.filter { !$0.isJavaScriptPackage }
-        }
     }
 
     mutating func setAgent(_ agent: CodingAgent, isEnabled: Bool) {
-        guard isEnabled else {
+        if isEnabled {
+            agents.insert(agent)
+        } else {
             agents.remove(agent)
-            return
-        }
-        agents.insert(agent)
-        if agent.isJavaScriptPackage, !developerTools.contains(where: \.isJavaScriptPackageManager) {
-            developerTools.insert(.pnpm)
         }
     }
 }

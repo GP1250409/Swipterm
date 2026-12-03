@@ -14,7 +14,6 @@ nonisolated enum ContainerProvisioner {
     static func configuration(terminal: LinuxTerminal, request: Request, release: OSRelease?) -> LinuxProcess.Configuration {
         let distribution = release?.distribution
         let software = request.software
-        let developerTools = software.installedDeveloperTools
         var environment = [
             "PATH": path,
             "HOME": "/root",
@@ -26,7 +25,7 @@ nonisolated enum ContainerProvisioner {
             "SWIPTERM_VERSION_ID": release?.versionID ?? "",
             "SWIPTERM_USER": request.user,
             "SWIPTERM_KERNEL_STAGING": KernelBootstrap.stagingDirectory,
-            "SWIPTERM_TOOLS": DeveloperTool.allCases.filter(developerTools.contains).map(\.rawValue).joined(separator: " "),
+            "SWIPTERM_TOOLS": DeveloperTool.allCases.filter(software.developerTools.contains).map(\.rawValue).joined(separator: " "),
             "SWIPTERM_AGENTS": CodingAgent.allCases.filter(software.agents.contains).map(\.rawValue).joined(separator: " "),
         ]
         for (id, title) in stepTitles {
@@ -334,7 +333,7 @@ nonisolated enum ContainerProvisioner {
     }
 
     downloads_upstream() {
-        if want_agent codex || want_agent antigravity || want_tool rust; then
+        if want_agent claude-code || want_agent codex || want_agent antigravity || want_tool rust; then
             return 0
         fi
         if want_tool go && ! go_from_packages; then
@@ -473,6 +472,9 @@ nonisolated enum ContainerProvisioner {
             have curl || add curl
             have tar || add tar
             add ca-certificates
+        fi
+        if want_agent claude-code; then
+            have zstd || add zstd
         fi
     }
 
@@ -1088,13 +1090,25 @@ nonisolated enum ContainerProvisioner {
     install_claude_code() {
         want_agent claude-code || return 0
         step claude_code
-        if want_tool pnpm; then
-            as_user "pnpm add --global --allow-build=@anthropic-ai/claude-code @anthropic-ai/claude-code"
-        elif want_tool bun; then
-            as_user "bun add --global --trust @anthropic-ai/claude-code"
-        else
-            as_user "npm install --global --prefix \"\$HOME/.local\" @anthropic-ai/claude-code"
-        fi
+        base=https://downloads.claude.ai/claude-code-releases
+        platform=linux-arm64$musl
+        version=$(fetch "$base/latest")
+        case "$version" in
+        [0-9]*.[0-9]*.[0-9]*) ;;
+        *) fail latest_version "Claude Code" ;;
+        esac
+        checksum=$(fetch "$base/$version/manifest.zst.json" | tr -d ' \t\r\n' |
+            sed -n "s/.*\"$platform\":{[^{}]*\"checksum\":\"\([0-9a-f]\{64\}\)\".*/\1/p")
+        [ -n "$checksum" ] || fail latest_version "Claude Code"
+        download "$base/$version/$platform/claude.zst" "$work/claude.zst"
+        printf '%s  %s\n' "$checksum" "$work/claude.zst" | sha256sum -c - >/dev/null
+        downloads=$user_home/.claude/downloads
+        as_user "mkdir -p \"$downloads\""
+        zstd -d -q --rm "$work/claude.zst" -o "$downloads/claude-$version"
+        chown "$user:$user_group" "$downloads/claude-$version"
+        chmod 0755 "$downloads/claude-$version"
+        as_user "cd \"$downloads\" && ./claude-$version install $version"
+        rm -f "$downloads/claude-$version"
     }
 
     clean_caches() {
@@ -1104,13 +1118,6 @@ nonisolated enum ContainerProvisioner {
         arch) rm -rf /var/cache/pacman/pkg/* ;;
         void) rm -rf /var/cache/xbps/* ;;
         esac
-        if want_agent claude-code && ! want_tool pnpm; then
-            if want_tool bun; then
-                as_user "bun pm cache rm"
-            else
-                as_user "npm cache clean --force"
-            fi
-        fi
     }
 
     case "$user" in
