@@ -33,7 +33,7 @@ struct TerminalSessionContentView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .environment(\.colorScheme, overlayColorScheme)
+                    .environment(\.colorScheme, session.extras.backgroundColor.colorScheme)
                 }
             }
             .accessibilityHidden(!isVisible)
@@ -113,12 +113,12 @@ struct TerminalSessionContentView: View {
         }
         return Text("Session Ended")
     }
+}
 
-    private var overlayColorScheme: ColorScheme {
-        let terminalColor = session.extras.backgroundColor
-        let luminance = 0.2126 * Double(terminalColor.red)
-            + 0.7152 * Double(terminalColor.green)
-            + 0.0722 * Double(terminalColor.blue)
+extension TerminalColor {
+    /// The appearance that reads well over this color.
+    var colorScheme: ColorScheme {
+        let luminance = 0.2126 * Double(red) + 0.7152 * Double(green) + 0.0722 * Double(blue)
         return luminance < 128 ? .dark : .light
     }
 }

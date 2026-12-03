@@ -192,7 +192,7 @@ private struct TerminalSplitViewRepresentable: UIViewControllerRepresentable {
         splitViewController.primaryBackgroundStyle = .sidebar
         splitViewController.preferredDisplayMode = .secondaryOnly
         splitViewController.minimumPrimaryColumnWidth = 260
-        splitViewController.preferredPrimaryColumnWidth = 300
+        splitViewController.preferredPrimaryColumnWidth = 320
         splitViewController.maximumPrimaryColumnWidth = 320
 
         let coordinator = context.coordinator
@@ -217,11 +217,7 @@ private struct TerminalSplitViewRepresentable: UIViewControllerRepresentable {
             .modifier(StoreScreenshotLocaleModifier(localization: screenshotLocalization))
             #endif
         )
-        if #available(iOS 26.0, *) {
-            primaryHosting.view.backgroundColor = .clear
-        } else {
-            primaryHosting.view.backgroundColor = .secondarySystemBackground
-        }
+        primaryHosting.view.backgroundColor = .clear
         if #available(iOS 16.4, *) {
             primaryHosting.safeAreaRegions = .container
         }
@@ -236,6 +232,7 @@ private struct TerminalSplitViewRepresentable: UIViewControllerRepresentable {
             rootView: TerminalDetailView(
                 sessionManager: sessionManager,
                 splitState: splitState,
+                onToggleSidebar: { coordinator.toggleSidebar() },
                 onSetupCallbacks: onSetupCallbacks
             )
             #if SWIPTERM_STORE_SCREENSHOTS && targetEnvironment(simulator)
@@ -282,7 +279,8 @@ private struct TerminalSplitViewRepresentable: UIViewControllerRepresentable {
         if splitViewController.presentsWithGesture != isRunning {
             splitViewController.presentsWithGesture = isRunning
         }
-        let buttonVisibility: UISplitViewController.DisplayModeButtonVisibility = isRunning ? .always : .never
+        let buttonVisibility: UISplitViewController.DisplayModeButtonVisibility =
+            isRunning && ToolbarSymbolLabel.usesSystemStyle ? .always : .never
         if splitViewController.displayModeButtonVisibility != buttonVisibility {
             splitViewController.displayModeButtonVisibility = buttonVisibility
         }
@@ -332,6 +330,15 @@ private struct TerminalSplitViewRepresentable: UIViewControllerRepresentable {
             self.onOpenSettings = onOpenSettings
         }
 
+        func toggleSidebar() {
+            guard let svc = splitViewController else { return }
+            if splitState.isSidebarVisible {
+                svc.hide(.primary)
+            } else {
+                svc.show(.primary)
+            }
+        }
+
         func hideSidebarIfOverlay() {
             guard let svc = splitViewController, svc.splitBehavior == .overlay else { return }
             svc.hide(.primary)
@@ -362,6 +369,7 @@ private struct TerminalSplitViewRepresentable: UIViewControllerRepresentable {
 private struct TerminalDetailView: View {
     let sessionManager: TerminalSessionManager
     let splitState: TerminalSplitPresentationState
+    let onToggleSidebar: () -> Void
     let onSetupCallbacks: (TerminalSession) -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -433,6 +441,11 @@ private struct TerminalDetailView: View {
     @ToolbarContentBuilder
     private func toolbar(columnWidth: CGFloat, isRunning: Bool) -> some ToolbarContent {
         if isRunning {
+            if !ToolbarSymbolLabel.usesSystemStyle {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    sidebarToggle
+                }
+            }
             if !splitState.isSidebarVisible {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     othersMenu
@@ -456,6 +469,11 @@ private struct TerminalDetailView: View {
 
     @ToolbarContentBuilder
     private func legacyToolbar(columnWidth: CGFloat, isRunning: Bool) -> some ToolbarContent {
+        ToolbarItemGroup(placement: .navigationBarLeading) {
+            if isRunning {
+                sidebarToggle
+            }
+        }
         ToolbarItemGroup(placement: .navigationBarTrailing) {
             if isRunning, !splitState.isSidebarVisible {
                 othersMenu
@@ -470,6 +488,16 @@ private struct TerminalDetailView: View {
                 )
             }
         }
+    }
+
+    private var sidebarToggle: some View {
+        Button(action: onToggleSidebar) {
+            ToolbarSymbolLabel(
+                title: splitState.isSidebarVisible ? "Hide Sidebar" : "Show Sidebar",
+                symbol: "sidebar.leading"
+            )
+        }
+        .toolbarSymbolTint()
     }
 
     private var othersMenu: some View {
@@ -490,8 +518,9 @@ private struct TerminalDetailView: View {
                 }
             }
         } label: {
-            Label("Others", systemImage: "ellipsis")
+            ToolbarSymbolLabel(title: "Others", symbol: "ellipsis")
         }
+        .toolbarSymbolTint()
     }
 }
 

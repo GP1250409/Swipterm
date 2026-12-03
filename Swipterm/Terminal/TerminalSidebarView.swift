@@ -1,3 +1,4 @@
+import GhosttyTerminal
 import Perception
 import SwiftUI
 import UIKit
@@ -24,25 +25,21 @@ struct TerminalSidebarView: View {
 
     var body: some View {
         WithPerceptionTracking {
+            let theme = sessionManager.activeSession?.extras.backgroundColor
             let content = sessionList
                 .overlay {
                     bottomButtons
                 }
+                .background {
+                    (theme.map(Color.init) ?? Color(uiColor: .secondarySystemBackground))
+                        .ignoresSafeArea()
+                }
+                .modifier(ThemeColorSchemeModifier(colorScheme: theme?.colorScheme))
                 .navigationBarTitleDisplayMode(.inline)
             if #available(iOS 26.0, *) {
                 content
                     .navigationTitle(Text(verbatim: "Swipterm"))
                     .toolbar {
-                        ToolbarItem(placement: .navigationBarTrailing) {
-                            newSessionMenu
-                        }
-                    }
-            } else if #available(iOS 18.0, *) {
-                content
-                    .toolbar {
-                        ToolbarItem(placement: .navigationBarLeading) {
-                            sidebarTitle
-                        }
                         ToolbarItem(placement: .navigationBarTrailing) {
                             newSessionMenu
                         }
@@ -57,13 +54,18 @@ struct TerminalSidebarView: View {
                                 sidebarTitle
                             }
                         }
-                        ToolbarItemGroup(placement: .navigationBarTrailing) {
-                            newSessionMenu
-                            if showsHide {
-                                Button(action: onHideSidebar) {
-                                    Label("Close", systemImage: "sidebar.leading")
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            // One item so the gap matches the bottom buttons instead of the bar's item spacing.
+                            HStack(spacing: 12) {
+                                newSessionMenu
+                                if showsHide {
+                                    Button(action: onHideSidebar) {
+                                        ToolbarSymbolLabel(title: "Close", symbol: "sidebar.leading")
+                                    }
+                                    .toolbarSymbolTint()
                                 }
                             }
+                            .modifier(PlainToolbarControlsModifier())
                         }
                     }
             }
@@ -87,8 +89,9 @@ struct TerminalSidebarView: View {
                 }
             }
         } label: {
-            Label("New Session", systemImage: "plus")
+            ToolbarSymbolLabel(title: "New Session", symbol: "plus")
         }
+        .toolbarSymbolTint()
     }
 
     @ViewBuilder
@@ -185,6 +188,37 @@ struct NewSessionMenuItems: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Toolbar button chrome pads each control; drop it so controls grouped in one item are spaced only by their stack.
+private struct PlainToolbarControlsModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+        } else {
+            content.buttonStyle(.plain)
+        }
+    }
+}
+
+private struct ThemeColorSchemeModifier: ViewModifier {
+    let colorScheme: ColorScheme?
+
+    func body(content: Content) -> some View {
+        if let colorScheme {
+            if #available(iOS 16.0, *) {
+                content
+                    .environment(\.colorScheme, colorScheme)
+                    .toolbarColorScheme(colorScheme, for: .navigationBar)
+            } else {
+                content.environment(\.colorScheme, colorScheme)
+            }
+        } else {
+            content
         }
     }
 }
