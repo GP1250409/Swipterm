@@ -73,5 +73,13 @@ enum AppDatabase {
             t.column("source", .jsonText)
             t.column("metadata", .jsonText)
         }
+        try db.create(table: "port_forwarding", options: .withoutRowID) { t in
+            t.column("containerID", .text).notNull()
+            t.column("transportProtocol", .text).notNull()
+            t.column("port", .integer).notNull()
+            t.column("isForwarded", .boolean)
+            t.column("isSeen", .boolean).notNull()
+            t.primaryKey(["containerID", "transportProtocol", "port"])
+        }
     }
 }

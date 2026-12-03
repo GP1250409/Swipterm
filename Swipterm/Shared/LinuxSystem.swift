@@ -45,8 +45,14 @@ final class LinuxSystem {
     private(set) var console = ConsoleBuffer()
     var pendingOpenURL: URL?
     var onWillShutdown: (() -> Void)?
+    let network: NetworkMonitor
+    let portForwarding: PortForwardingStore
 
-    private var runtime: LinuxRuntime?
+    private var runtime: LinuxRuntime? {
+        didSet {
+            network.attach(runtime, containerID: store.activeContainerID)
+        }
+    }
     @PerceptionIgnored private var auxiliaryRuntime: LinuxRuntime?
     @PerceptionIgnored private var machineBusy = false
     @PerceptionIgnored private var machineWaiters: [CheckedContinuation<Void, Never>] = []
@@ -83,9 +89,12 @@ final class LinuxSystem {
         clipboard: HostClipboard,
         pasteStaging: HostPasteStaging,
         catalog: LinuxDistributionCatalogStore,
-        powerUsage: PowerUsageStore
+        powerUsage: PowerUsageStore,
+        portForwarding: PortForwardingStore
     ) {
         self.store = store
+        self.portForwarding = portForwarding
+        network = NetworkMonitor(store: portForwarding)
         self.settings = settings
         self.location = location
         self.clipboard = clipboard
@@ -181,6 +190,7 @@ final class LinuxSystem {
     func delete(_ container: LinuxContainer) throws {
         let wasActive = container.id == store.activeContainerID
         try store.delete(container)
+        portForwarding.removeAll(in: container.id)
         if wasActive {
             store.activate(store.containers.first?.id)
             restart()
@@ -480,6 +490,7 @@ final class LinuxSystem {
             root: ContainerStore.rootURL(for: container.id),
             kernel: kernel,
             hostname: metadata.name,
+            forwarding: portForwarding.forwarding(in: container.id),
             consoleOutput: { data in
                 let chunk = normalizer.normalize(data)
                 guard !chunk.isEmpty else { return }

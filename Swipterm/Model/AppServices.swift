@@ -8,6 +8,7 @@ final class AppServices {
     let catalog = LinuxDistributionCatalogStore()
     let containers: ContainerStore
     let powerUsage: PowerUsageStore
+    let portForwarding: PortForwardingStore
     let system: LinuxSystem
     #if DEBUG || SIDELOAD
         let jit: SwiptJIT
@@ -22,6 +23,7 @@ final class AppServices {
         fonts = ImportedFontStore(settings: settings)
         containers = ContainerStore(preferences: preferences, database: database)
         powerUsage = PowerUsageStore(database: database)
+        portForwarding = PortForwardingStore(database: database)
         #if DEBUG || SIDELOAD
             jit = SwiptJIT(store: preferences)
         #endif
@@ -32,7 +34,8 @@ final class AppServices {
             clipboard: clipboard,
             pasteStaging: pasteStaging,
             catalog: catalog,
-            powerUsage: powerUsage
+            powerUsage: powerUsage,
+            portForwarding: portForwarding
         )
     }
 }

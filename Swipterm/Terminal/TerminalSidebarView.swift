@@ -22,6 +22,7 @@ struct TerminalSidebarView: View {
 
     @State private var leadingCornerRadius: CGFloat?
     @State private var trailingCornerRadius: CGFloat = 0
+    @State private var showsNetwork = false
 
     var body: some View {
         WithPerceptionTracking {
@@ -126,8 +127,15 @@ struct TerminalSidebarView: View {
 
     @ViewBuilder
     private var bottomButtons: some View {
+        let network = sessionManager.services.system.network
         let buttons = HStack(spacing: 12) {
             SidebarButton(symbol: "power", label: "Shut Down", size: Self.buttonSize, action: sessionManager.services.system.shutDown)
+            SidebarButton(symbol: "network", label: "Network", size: Self.buttonSize, showsBadge: network.hasNewPorts) {
+                showsNetwork = true
+            }
+            .popover(isPresented: $showsNetwork) {
+                NetworkPanel(monitor: network)
+            }
             SidebarButton(symbol: "gearshape", label: "Settings", size: Self.buttonSize, action: onOpenSettings)
         }
         if #available(iOS 26.0, *) {
@@ -227,6 +235,7 @@ private struct SidebarButton: View {
     let symbol: String
     let label: LocalizedStringKey
     let size: CGFloat
+    var showsBadge = false
     let action: () -> Void
 
     var body: some View {
@@ -247,7 +256,17 @@ private struct SidebarButton: View {
             }
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            if showsBadge {
+                Circle()
+                    .fill(.yellow)
+                    .frame(width: 12, height: 12)
+                    .offset(x: -2, y: 2)
+                    .allowsHitTesting(false)
+            }
+        }
         .accessibilityLabel(label)
+        .accessibilityValue(showsBadge ? Text("New Ports") : Text(verbatim: ""))
     }
 }
 

@@ -36,7 +36,7 @@ nonisolated extension HostCommands {
             ("--agent", "<agent>", "Install a coding agent", " (repeatable): \(CodingAgent.allCases.map(\.executableName).joined(separator: ", "))"),
         ]),
         ("ssh", [
-            ("--ssh-port", "<port>", "Run an SSH server on a port", " from \(SSHServer.ports.lowerBound) to \(SSHServer.ports.upperBound) (default: \(SSHServer.defaultPort))"),
+            ("--ssh-port", "<port>", "Run an SSH server on a port", " from \(SSHServer.ports.lowerBound) to \(SSHServer.ports.upperBound)"),
             ("--ssh-auth", "<method>", "SSH authentication method", ": \(sshAuthentications.map(\.name).joined(separator: ", ")) (default: password, or both with --ssh-key)"),
             ("--ssh-key", "<file>", "Public key file to authorize", " (repeatable)"),
         ]),
@@ -46,9 +46,14 @@ nonisolated extension HostCommands {
         ("commands", containerCommands.map { (containerCommandSyntax($0.name), $0.description) }),
     ])
 
-    private static let createUsage = usage("swipterm container \(containerCommandSyntax("create"))", createOptions.map { section in
-        (section.title, section.options.map { ($0.value.isEmpty ? $0.flag : "\($0.flag) \($0.value)", $0.description + $0.details) })
-    })
+    private static func createUsage(defaultSSHPort: Int) -> String {
+        usage("swipterm container \(containerCommandSyntax("create"))", createOptions.map { section in
+            (section.title, section.options.map { option in
+                let details = option.flag == "--ssh-port" ? option.details + " (default: \(defaultSSHPort))" : option.details
+                return (option.value.isEmpty ? option.flag : "\(option.flag) \(option.value)", option.description + details)
+            })
+        })
+    }
 
     private static func containerCommandSyntax(_ name: String) -> String {
         let command = containerCommands.first { $0.name == name }!
@@ -169,6 +174,8 @@ nonisolated extension HostCommands {
     }
 
     private func createContainer(_ invocation: HostCommandInvocation, arguments: [String]) async throws -> Int32 {
+        let defaultSSHPort = await MainActor.run { SSHServer.defaultPort(network: system.network) }
+        let usage = Self.createUsage(defaultSSHPort: defaultSSHPort)
         var name: String?
         var distribution: String?
         var version: String?
@@ -185,7 +192,7 @@ nonisolated extension HostCommands {
         func value(for option: String) throws -> String {
             index += 1
             guard index < arguments.count else {
-                throw Failure(message: "missing value for \(option)\n\(Self.createUsage)", status: 2)
+                throw Failure(message: "missing value for \(option)\n\(usage)", status: 2)
             }
             return arguments[index]
         }
@@ -193,7 +200,7 @@ nonisolated extension HostCommands {
             let argument = arguments[index]
             switch argument {
             case "-h", "--help":
-                try await invocation.standardOutput.write(Data(Self.createUsage.utf8))
+                try await invocation.standardOutput.write(Data(usage.utf8))
                 return 0
             case "--blank":
                 break
@@ -215,24 +222,24 @@ nonisolated extension HostCommands {
                 case "distribution":
                     kernel = .distribution
                 default:
-                    throw Failure(message: "unknown kernel: \(selection)\n\(Self.createUsage)", status: 2)
+                    throw Failure(message: "unknown kernel: \(selection)\n\(usage)", status: 2)
                 }
             case "--shell":
                 let name = try value(for: argument)
                 guard let loginShell = LoginShell(rawValue: name) else {
-                    throw Failure(message: "unknown shell: \(name)\n\(Self.createUsage)", status: 2)
+                    throw Failure(message: "unknown shell: \(name)\n\(usage)", status: 2)
                 }
                 shell = loginShell
             case "--tool":
                 let name = try value(for: argument)
                 guard let tool = DeveloperTool(rawValue: name) else {
-                    throw Failure(message: "unknown tool: \(name)\n\(Self.createUsage)", status: 2)
+                    throw Failure(message: "unknown tool: \(name)\n\(usage)", status: 2)
                 }
                 software.setDeveloperTool(tool, isEnabled: true)
             case "--agent":
                 let name = try value(for: argument)
                 guard let agent = CodingAgent.allCases.first(where: { $0.executableName == name }) else {
-                    throw Failure(message: "unknown agent: \(name)\n\(Self.createUsage)", status: 2)
+                    throw Failure(message: "unknown agent: \(name)\n\(usage)", status: 2)
                 }
                 software.setAgent(agent, isEnabled: true)
             case "--ssh-port":
@@ -240,14 +247,14 @@ nonisolated extension HostCommands {
             case "--ssh-auth":
                 let name = try value(for: argument)
                 guard let method = Self.sshAuthentications.first(where: { $0.name == name })?.value else {
-                    throw Failure(message: "unknown SSH authentication: \(name)\n\(Self.createUsage)", status: 2)
+                    throw Failure(message: "unknown SSH authentication: \(name)\n\(usage)", status: 2)
                 }
                 sshAuthentication = method
             case "--ssh-key":
                 try sshKeyFiles.append(value(for: argument))
             default:
                 guard !argument.hasPrefix("-"), name == nil else {
-                    throw Failure(message: "unexpected argument: \(argument)\n\(Self.createUsage)", status: 2)
+                    throw Failure(message: "unexpected argument: \(argument)\n\(usage)", status: 2)
                 }
                 name = argument
             }
@@ -255,7 +262,7 @@ nonisolated extension HostCommands {
         }
         guard let name, name == LinuxContainer.sanitizedName(name) else {
             throw Failure(
-                message: "the name must consist of lowercase letters, digits and hyphens\n\(Self.createUsage)",
+                message: "the name must consist of lowercase letters, digits and hyphens\n\(usage)",
                 status: 2
             )
         }
@@ -284,7 +291,7 @@ nonisolated extension HostCommands {
                 throw Failure(message: "cannot combine --distribution and --url", status: 2)
             }
             guard let distribution = LinuxDistribution(rawValue: distribution) else {
-                throw Failure(message: "unknown distribution: \(distribution)\n\(Self.createUsage)", status: 2)
+                throw Failure(message: "unknown distribution: \(distribution)\n\(usage)", status: 2)
             }
             await catalog.loadIfNeeded()
             let releases = await catalog.releases(for: distribution)
@@ -322,7 +329,7 @@ nonisolated extension HostCommands {
         }
 
         if hasSSH {
-            guard let port = Int(sshPort ?? String(SSHServer.defaultPort)), SSHServer.ports.contains(port) else {
+            guard let port = Int(sshPort ?? String(defaultSSHPort)), SSHServer.ports.contains(port) else {
                 throw Failure(message: "use an SSH port from \(SSHServer.ports.lowerBound) to \(SSHServer.ports.upperBound)", status: 2)
             }
             let authentication = sshAuthentication ?? (sshKeyFiles.isEmpty ? .password : .passwordAndPublicKey)

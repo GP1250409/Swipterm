@@ -1,4 +1,5 @@
 import Foundation
+import SwiptermKit
 
 nonisolated enum LoginShell: String, Codable, CaseIterable, Identifiable, Sendable {
     case ash
@@ -37,8 +38,12 @@ nonisolated enum SSHAuthentication: String, Codable, Sendable {
 }
 
 nonisolated struct SSHServer: Codable, Equatable, Sendable {
-    static let defaultPort = 10022
-    static let ports = 1024 ... 65535
+    static let ports = 1 ... 65535
+
+    @MainActor
+    static func defaultPort(network: NetworkMonitor) -> Int {
+        network.isAvailable(LinuxPort(.tcp, 22)) ? 22 : 10022
+    }
 
     var port: Int
     var authentication: SSHAuthentication

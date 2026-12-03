@@ -140,6 +140,9 @@ final class ContainerCreation: Identifiable {
         }
         let job = Job(id: UUID().uuidString, source: source, metadata: metadata)
         store.save(job)
+        if case let .create(creation) = request, let ssh = creation.software.ssh {
+            system.portForwarding.setForwarding(true, for: LinuxPort(.tcp, UInt16(ssh.port)), in: job.id)
+        }
         self.init(job: job, name: name, store: store, system: system)
     }
 
@@ -178,6 +181,7 @@ final class ContainerCreation: Identifiable {
         console.close()
         store.remove(self)
         store.discard(id)
+        system.portForwarding.removeAll(in: id)
         system.guestActivityDidChange()
         let id = id
         store.emptyTrash(after: Task {

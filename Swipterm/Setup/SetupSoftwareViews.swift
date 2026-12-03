@@ -1,18 +1,21 @@
+import Perception
 import SwiftUI
 
 struct SetupSSH: Equatable {
     var isEnabled = false
-    var port = String(SSHServer.defaultPort)
+    var port = ""
     var authentication = SSHAuthentication.password
     var authorizedKeys = ""
 
-    var validPort: Int? {
-        Int(port).flatMap { SSHServer.ports.contains($0) ? $0 : nil }
+    func validPort(default defaultPort: Int) -> Int? {
+        port.isEmpty ? defaultPort : Int(port).flatMap { SSHServer.ports.contains($0) ? $0 : nil }
     }
 }
 
 struct SetupSSHView: View {
     @Binding var ssh: SetupSSH
+
+    @Environment(LinuxSystem.self) private var system
 
     @State private var isEditingPublicKey = false
 
@@ -24,11 +27,13 @@ struct SetupSSHView: View {
                 }
                 if ssh.isEnabled {
                     LabeledContentCompat("Port") {
-                        TextField("Port", text: $ssh.port, prompt: Text(verbatim: String(SSHServer.defaultPort)))
-                            .foregroundStyle(.primary)
-                            .labelsHidden()
-                            .multilineTextAlignment(.trailing)
-                            .keyboardType(.numberPad)
+                        WithPerceptionTracking {
+                            TextField("Port", text: $ssh.port, prompt: Text(verbatim: String(SSHServer.defaultPort(network: system.network))))
+                                .foregroundStyle(.primary)
+                                .labelsHidden()
+                                .multilineTextAlignment(.trailing)
+                                .keyboardType(.numberPad)
+                        }
                     }
                 }
             }
@@ -132,6 +137,8 @@ struct SetupSoftwareView: View {
     @Binding var ssh: SetupSSH
     let shells: [LoginShell]
 
+    @Environment(LinuxSystem.self) private var system
+
     var body: some View {
         Form {
             Section {
@@ -147,10 +154,12 @@ struct SetupSoftwareView: View {
                     SetupSSHView(ssh: $ssh)
                 } label: {
                     LabeledContentCompat {
-                        if ssh.isEnabled {
-                            Text(verbatim: ssh.port)
-                        } else {
-                            Text("Off")
+                        WithPerceptionTracking {
+                            if ssh.isEnabled {
+                                Text(verbatim: ssh.port.isEmpty ? String(SSHServer.defaultPort(network: system.network)) : ssh.port)
+                            } else {
+                                Text("Off")
+                            }
                         }
                     } label: {
                         Text(verbatim: "SSH")

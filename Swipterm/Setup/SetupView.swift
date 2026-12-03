@@ -438,7 +438,7 @@ struct SetupView: View {
             software.shell = nil
         }
         if draft.ssh.isEnabled {
-            guard let port = draft.ssh.validPort else {
+            guard let port = draft.ssh.validPort(default: SSHServer.defaultPort(network: system.network)) else {
                 errorMessage = String(localized: "Use a port from \(SSHServer.ports.lowerBound) to \(SSHServer.ports.upperBound).")
                 return
             }
