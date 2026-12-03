@@ -142,9 +142,7 @@ private struct BootRecoveryKernelsView: View {
                 Button {
                     if var container = store.activeContainer, container.metadata.effectiveKernel != kernel {
                         container.metadata.kernel = kernel
-                        Task { [container] in
-                            try? await store.update(container)
-                        }
+                        store.update(container)
                     }
                     system.restart(kernel: kernel)
                 } label: {

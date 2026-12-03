@@ -475,6 +475,7 @@ final class LinuxSystem {
         let commands = HostCommands(system: self, store: store, settings: settings, location: location, catalog: catalog)
         let clipboard = clipboard
         let pasteStaging = pasteStaging
+        let removesLegacyMetadata = store.hasLegacyGuestMetadata(container.id)
         let configuration = LinuxRuntime.Configuration(
             root: ContainerStore.rootURL(for: container.id),
             kernel: kernel,
@@ -498,7 +499,11 @@ final class LinuxSystem {
         let bootedRuntime: LinuxRuntime
         do {
             bootedRuntime = try await LinuxRuntime.boot(configuration) { runtime in
-                try await runtime.fileSystem.writeFile(ContainerStore.guestMetadataPath, contents: JSONEncoder().encode(metadata))
+                if removesLegacyMetadata {
+                    do {
+                        try await runtime.fileSystem.removeFile(ContainerStore.archiveMetadataPath)
+                    } catch let error as LinuxError where error == .ENOENT {}
+                }
                 try HostPasteStaging.prepareHostDirectory()
                 var mountedVirtioFS = false
                 do {
@@ -525,6 +530,9 @@ final class LinuxSystem {
         guard self.generation == generation else {
             tearDownInBackground((bootedRuntime, isInBackground), collectUsage: false)
             throw CancellationError()
+        }
+        if removesLegacyMetadata {
+            store.didRemoveLegacyGuestMetadata(container.id)
         }
         runtime = bootedRuntime
         runtimeBoot = boot

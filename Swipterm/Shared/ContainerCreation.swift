@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Perception
 import SwiptermKit
 
@@ -24,7 +25,9 @@ final class ContainerCreation: Identifiable {
         case importArchive(URL)
     }
 
-    nonisolated struct Job: Codable, Sendable {
+    nonisolated struct Job: Codable, Sendable, FetchableRecord, PersistableRecord {
+        static let databaseTableName = "container_jobs"
+
         enum Source: Codable, Sendable {
             case catalog(LinuxReleaseImage)
             case remoteArchive(URL)
@@ -74,7 +77,6 @@ final class ContainerCreation: Identifiable {
     }
 
     private static let outputDrainTimeout: TimeInterval = 1
-    private nonisolated static let installMetadataName = "metadata.json"
 
     let id: String
     let name: String
@@ -137,7 +139,7 @@ final class ContainerCreation: Identifiable {
             metadata = nil
         }
         let job = Job(id: UUID().uuidString, source: source, metadata: metadata)
-        try ContainerStore.saveJob(job)
+        store.save(job)
         self.init(job: job, name: name, store: store, system: system)
     }
 
@@ -175,6 +177,7 @@ final class ContainerCreation: Identifiable {
         terminal?.close()
         console.close()
         store.remove(self)
+        store.discard(id)
         system.guestActivityDidChange()
         let id = id
         store.emptyTrash(after: Task {
@@ -196,30 +199,25 @@ final class ContainerCreation: Identifiable {
     }
 
     private func run(console: ConsoleBuffer) async throws -> LinuxContainer {
-        let root = ContainerStore.rootURL(for: id)
         var metadata: ContainerMetadata
-        if let source = job.source, !LinuxRootImage.isInstalled(at: root) {
-            let directory = ContainerStore.installDirectoryURL(for: id)
-            let imageURL = directory.appendingPathComponent("root", isDirectory: true)
-            if !LinuxRootImage.isInstalled(at: imageURL) {
-                try await buildImage(from: source, at: imageURL, console: console)
+        if let source = job.source {
+            let root = ContainerStore.rootURL(for: id)
+            if !LinuxRootImage.isInstalled(at: root) {
+                let directory = ContainerStore.installDirectoryURL(for: id)
+                let imageURL = directory.appendingPathComponent("root", isDirectory: true)
+                if !LinuxRootImage.isInstalled(at: imageURL) {
+                    try await buildImage(from: source, at: imageURL, console: console)
+                }
+                try Task.checkCancellation()
+                try FileManager.default.moveItem(at: imageURL, to: root)
+                ContainerStore.moveToTrash(directory)
+                store.emptyTrash()
             }
-            metadata = try await Task.detached {
-                let metadata = try JSONDecoder().decode(
-                    ContainerMetadata.self,
-                    from: Data(contentsOf: directory.appendingPathComponent(Self.installMetadataName))
-                )
-                try ContainerStore.saveMetadata(metadata, root: imageURL)
-                return metadata
-            }.value
-            try Task.checkCancellation()
-            try FileManager.default.moveItem(at: imageURL, to: root)
-            ContainerStore.moveToTrash(directory)
-            store.emptyTrash()
+            let installed = store.job(id)!
+            store.install(installed)
+            metadata = installed.metadata!
         } else {
-            metadata = try await Task.detached {
-                try ContainerStore.metadata(at: root)
-            }.value
+            metadata = job.metadata!
         }
         if !metadata.setupCompleted {
             try await provision(&metadata, console: console)
@@ -229,6 +227,7 @@ final class ContainerCreation: Identifiable {
 
     private func buildImage(from source: Job.Source, at imageURL: URL, console: ConsoleBuffer) async throws {
         let directory = imageURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let archiveURL = directory.appendingPathComponent("archive" + Self.archiveExtension(of: source.archiveName))
         if !FileManager.default.fileExists(atPath: archiveURL.path) {
             try await fetchArchive(source, to: archiveURL, console: console)
@@ -261,18 +260,15 @@ final class ContainerCreation: Identifiable {
                     try await installKernel(distribution, release: release, into: builder, directory: directory, console: console)
                 }
             }
-            try Task.checkCancellation()
-            try builder.write(JSONEncoder().encode(metadata.completed), to: ContainerStore.guestMetadataPath)
         } else {
-            guard let exported = try builder.contents(of: ContainerStore.guestMetadataPath) else {
+            guard let exported = try builder.contents(of: ContainerStore.archiveMetadataPath) else {
                 throw Failure.notContainer
             }
             metadata = try JSONDecoder().decode(ContainerMetadata.self, from: exported)
+            try builder.remove(ContainerStore.archiveMetadataPath)
         }
-        try JSONEncoder().encode(metadata).write(
-            to: directory.appendingPathComponent(Self.installMetadataName),
-            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
-        )
+        try Task.checkCancellation()
+        store.save(Job(id: id, source: job.source, metadata: metadata))
 
         console.appendStep(String(localized: "Writing Disk"))
         try await builder.finish()
@@ -393,8 +389,6 @@ final class ContainerCreation: Identifiable {
             password: setup.password,
             software: setup.software
         )
-        let completed = metadata.completed
-        let guestMetadata = try JSONEncoder().encode(completed)
 
         if let runtime = await system.runningRuntime() {
             do {
@@ -415,14 +409,11 @@ final class ContainerCreation: Identifiable {
                     throw ContainerError.halted
                 }
                 try await initialize(on: runtime, request: request, release: release, console: console, spawn: runtime.spawn)
-                try await runtime.fileSystem.writeFile(ContainerStore.guestMetadataPath, contents: guestMetadata)
             }
         }
         try Task.checkCancellation()
-        try await Task.detached {
-            try ContainerStore.saveMetadata(completed, root: root)
-        }.value
-        metadata = completed
+        metadata = metadata.completed
+        store.update(LinuxContainer(id: id, metadata: metadata))
     }
 
     private func initialize(

@@ -20,7 +20,7 @@ final class AppServices {
         settings = AppSettings(store: preferences)
         location = HostLocation(settings: settings)
         fonts = ImportedFontStore(settings: settings)
-        containers = ContainerStore(preferences: preferences)
+        containers = ContainerStore(preferences: preferences, database: database)
         powerUsage = PowerUsageStore(database: database)
         #if DEBUG || SIDELOAD
             jit = SwiptJIT(store: preferences)

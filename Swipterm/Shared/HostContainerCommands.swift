@@ -418,7 +418,7 @@ nonisolated extension HostCommands {
         ]
         if container.metadata.distributionID == nil, let distribution = readiness.release?.distribution {
             container.metadata.distributionID = distribution.rawValue
-            try await store.update(container)
+            await store.update(container)
         }
         try await invocation.standardOutput.write(Data((lines.joined(separator: "\n") + "\n").utf8))
         return readiness.isReady ? 0 : 1

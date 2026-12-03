@@ -172,16 +172,9 @@ struct ContainerView: View {
     private func updateKernel(_ kernel: ContainerKernel) {
         var container = container
         container.metadata.kernel = kernel
-        Task { [container] in
-            do {
-                try await store.update(container)
-                if container.id == store.activeContainerID, system.state == .running {
-                    isPromptingRestart = true
-                }
-            } catch {
-                failure = Failure(title: "Couldn’t Change Kernel", message: error.localizedDescription)
-                isPresentingFailure = true
-            }
+        store.update(container)
+        if container.id == store.activeContainerID, system.state == .running {
+            isPromptingRestart = true
         }
     }
 

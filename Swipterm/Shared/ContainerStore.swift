@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Perception
 import SwiptermKit
 
@@ -84,6 +85,42 @@ nonisolated struct ContainerMetadata: Codable, Equatable, Sendable {
     }
 }
 
+private nonisolated struct ContainerRecord: Codable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "containers"
+
+    var id: String
+    var name: String
+    var distributionID: String?
+    var installedAt: Date
+    var defaultUser: String
+    var setupCompleted: Bool
+    var setup: ContainerSetup?
+    var kernel: ContainerKernel?
+
+    init(_ container: LinuxContainer) {
+        id = container.id
+        name = container.metadata.name
+        distributionID = container.metadata.distributionID
+        installedAt = container.metadata.installedAt
+        defaultUser = container.metadata.defaultUser
+        setupCompleted = container.metadata.setupCompleted
+        setup = container.metadata.setup
+        kernel = container.metadata.kernel
+    }
+
+    var container: LinuxContainer {
+        LinuxContainer(id: id, metadata: ContainerMetadata(
+            name: name,
+            distributionID: distributionID,
+            installedAt: installedAt,
+            defaultUser: defaultUser,
+            setupCompleted: setupCompleted,
+            setup: setup,
+            kernel: kernel
+        ))
+    }
+}
+
 nonisolated struct LinuxContainer: Identifiable, Equatable, Sendable {
     let id: String
     var metadata: ContainerMetadata
@@ -124,9 +161,11 @@ final class ContainerStore {
     @PerceptionIgnored var runtime: LinuxRuntime?
     @PerceptionIgnored private var pendingTrashRemoval: Task<Void, Never>?
     @PerceptionIgnored private let preferences: PreferenceStore
+    @PerceptionIgnored private let database: DatabaseQueue
 
-    init(preferences: PreferenceStore) {
+    init(preferences: PreferenceStore, database: DatabaseQueue) {
         self.preferences = preferences
+        self.database = database
     }
 
     var activeContainer: LinuxContainer? {
@@ -147,13 +186,39 @@ final class ContainerStore {
     }
 
     func load() async -> [ContainerCreation.Job] {
-        let (stored, jobs) = await Task.detached { () -> ([LinuxContainer], [ContainerCreation.Job]) in
+        let legacy = await Task.detached {
             try! FileManager.default.createDirectory(at: Self.containersDirectoryURL, withIntermediateDirectories: true)
             Self.moveToTrash(Self.exportDirectoryURL)
             Self.migrateLegacyRoot()
-            let stored = Self.loadContainers()
-            return (stored, Self.loadJobs(excluding: stored))
+            return Self.legacyRecords()
         }.value
+        var (stored, jobs) = try! await database.write { db in
+            for container in legacy.containers {
+                try ContainerRecord(container).insert(db, onConflict: .ignore)
+            }
+            for job in legacy.jobs {
+                try job.insert(db, onConflict: .ignore)
+            }
+            let stored = try ContainerRecord.order(Column("installedAt")).fetchAll(db).map(\.container)
+            _ = try ContainerCreation.Job.filter(keys: stored.map(\.id)).deleteAll(db)
+            return (stored, try ContainerCreation.Job.fetchAll(db))
+        }
+        let migrated = legacy.containers.map(\.id) + legacy.jobs.map(\.id)
+        if !migrated.isEmpty {
+            preferences.set(Array(Set(legacyGuestMetadata + migrated)), for: Self.legacyGuestMetadataKey)
+        }
+        let containerIDs = stored.map(\.id)
+        let jobIDs = jobs.map(\.id)
+        let missing = await Task.detached {
+            for url in legacy.files {
+                try! FileManager.default.removeItem(at: url)
+            }
+            return Self.reconcile(containers: containerIDs, jobs: jobIDs)
+        }.value
+        if !missing.isEmpty {
+            _ = try! await database.write { try ContainerRecord.deleteAll($0, keys: missing) }
+            stored.removeAll { missing.contains($0.id) }
+        }
         emptyTrash()
         containers = stored.filter(\.metadata.setupCompleted)
         let storedID = preferences.value(String.self, for: Self.activeContainerKey)
@@ -178,11 +243,49 @@ final class ContainerStore {
         containers.append(container)
     }
 
-    func update(_ container: LinuxContainer) async throws {
-        try await Task.detached {
-            try Self.saveMetadata(container.metadata, root: Self.rootURL(for: container.id))
-        }.value
+    func update(_ container: LinuxContainer) {
+        try! database.write { try ContainerRecord(container).save($0) }
         containers = containers.map { $0.id == container.id ? container : $0 }
+    }
+
+    func save(_ job: ContainerCreation.Job) {
+        try! database.write { try job.save($0) }
+    }
+
+    func job(_ id: String) -> ContainerCreation.Job? {
+        try! database.read { try ContainerCreation.Job.fetchOne($0, key: id) }
+    }
+
+    func install(_ job: ContainerCreation.Job) {
+        try! database.write { db in
+            try ContainerRecord(LinuxContainer(id: job.id, metadata: job.metadata!)).save(db)
+            _ = try ContainerCreation.Job.deleteOne(db, key: job.id)
+        }
+    }
+
+    func discard(_ id: String) {
+        try! database.write { db in
+            _ = try ContainerCreation.Job.deleteOne(db, key: id)
+            _ = try ContainerRecord.deleteOne(db, key: id)
+        }
+        didRemoveLegacyGuestMetadata(id)
+    }
+
+    func hasLegacyGuestMetadata(_ id: String) -> Bool {
+        legacyGuestMetadata.contains(id)
+    }
+
+    func didRemoveLegacyGuestMetadata(_ id: String) {
+        let remaining = legacyGuestMetadata.filter { $0 != id }
+        if remaining.isEmpty {
+            preferences.remove(Self.legacyGuestMetadataKey)
+        } else {
+            preferences.set(remaining, for: Self.legacyGuestMetadataKey)
+        }
+    }
+
+    private var legacyGuestMetadata: [String] {
+        preferences.value([String].self, for: Self.legacyGuestMetadataKey) ?? []
     }
 
     func createBlank(name: String, user: String, kernel: ContainerKernel = .swipterm) async throws -> LinuxContainer {
@@ -198,11 +301,9 @@ final class ContainerStore {
         let container = LinuxContainer(id: UUID().uuidString, metadata: metadata)
         let root = Self.rootURL(for: container.id)
         try await Task.detached {
-            let builder = try LinuxRootImageBuilder(root: root)
-            try builder.write(JSONEncoder().encode(metadata), to: Self.guestMetadataPath)
-            try await builder.finish()
-            try Self.saveMetadata(metadata, root: root)
+            try await LinuxRootImageBuilder(root: root).finish()
         }.value
+        update(container)
         containers.append(container)
         return container
     }
@@ -212,6 +313,7 @@ final class ContainerStore {
             throw ContainerError.busy(container.metadata.name)
         }
         containers.removeAll { $0.id == container.id }
+        discard(container.id)
         Self.moveToTrash(Self.rootURL(for: container.id))
         emptyTrash()
     }
@@ -229,7 +331,8 @@ final class ContainerStore {
         try FileManager.default.createDirectory(at: Self.exportDirectoryURL, withIntermediateDirectories: true)
         let archiveURL = Self.exportDirectoryURL.appendingPathComponent("\(container.metadata.name).tar.gz")
         let id = container.id
-        try await LinuxRootImage.export(from: Self.rootURL(for: id), to: archiveURL) { fraction in
+        let metadata = try JSONEncoder().encode(container.metadata)
+        try await LinuxRootImage.export(from: Self.rootURL(for: id), to: archiveURL, adding: [Self.archiveMetadataPath: metadata]) { fraction in
             Task { @MainActor in
                 if self.exportProgress[id] != nil {
                     self.exportProgress[id] = fraction
@@ -378,11 +481,10 @@ final class ContainerStore {
         try await body()
     }
 
-    nonisolated static let guestMetadataPath = "/etc/swipterm-container.json"
+    nonisolated static let archiveMetadataPath = "/etc/swipterm-container.json"
     private nonisolated static let activeContainerKey = "activeContainer"
-    private nonisolated static let containerMetadataName = "swipterm-machine.json"
+    private nonisolated static let legacyGuestMetadataKey = "legacyGuestMetadata"
     private nonisolated static let installPrefix = ".installing."
-    private nonisolated static let installJobName = "job.json"
     private nonisolated static let trashPrefix = ".trash."
 
     private nonisolated static var containersDirectoryURL: URL {
@@ -411,25 +513,6 @@ final class ContainerStore {
             size += Int64((try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize) ?? 0)
         }
         return size
-    }
-
-    nonisolated static func metadata(at root: URL) throws -> ContainerMetadata {
-        try JSONDecoder().decode(ContainerMetadata.self, from: Data(contentsOf: root.appendingPathComponent(containerMetadataName)))
-    }
-
-    nonisolated static func saveMetadata(_ metadata: ContainerMetadata, root: URL) throws {
-        try JSONEncoder().encode(metadata).write(
-            to: root.appendingPathComponent(containerMetadataName),
-            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
-        )
-    }
-
-    nonisolated static func saveJob(_ job: ContainerCreation.Job) throws {
-        try FileManager.default.createDirectory(at: installDirectoryURL(for: job.id), withIntermediateDirectories: true)
-        try JSONEncoder().encode(job).write(
-            to: installDirectoryURL(for: job.id).appendingPathComponent(installJobName),
-            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
-        )
     }
 
     nonisolated static func moveToTrash(_ url: URL) {
@@ -469,33 +552,45 @@ final class ContainerStore {
         try! fm.moveItem(at: legacyRootURL, to: rootURL(for: UUID().uuidString))
     }
 
-    private nonisolated static func loadContainers() -> [LinuxContainer] {
+    private nonisolated static func legacyRecords() -> (containers: [LinuxContainer], jobs: [ContainerCreation.Job], files: [URL]) {
         var containers: [LinuxContainer] = []
-        for url in items(in: containersDirectoryURL, withPrefix: "")
-            where !url.lastPathComponent.hasPrefix(trashPrefix) && !url.lastPathComponent.hasPrefix(installPrefix)
-        {
-            guard LinuxRootImage.isInstalled(at: url), let metadata = try? metadata(at: url) else {
-                moveToTrash(url)
-                continue
+        var jobs: [ContainerCreation.Job] = []
+        var files: [URL] = []
+        for url in items(in: containersDirectoryURL, withPrefix: "") where !url.lastPathComponent.hasPrefix(trashPrefix) {
+            if url.lastPathComponent.hasPrefix(installPrefix) {
+                let jobURL = url.appendingPathComponent("job.json")
+                let metadataURL = url.appendingPathComponent("metadata.json")
+                guard let data = try? Data(contentsOf: jobURL),
+                      let job = try? JSONDecoder().decode(ContainerCreation.Job.self, from: data)
+                else { continue }
+                let metadata = (try? Data(contentsOf: metadataURL)).flatMap { try? JSONDecoder().decode(ContainerMetadata.self, from: $0) }
+                jobs.append(ContainerCreation.Job(id: job.id, source: job.source, metadata: metadata ?? job.metadata))
+                files += [jobURL, metadataURL].filter { FileManager.default.fileExists(atPath: $0.path) }
+            } else {
+                let metadataURL = url.appendingPathComponent("swipterm-machine.json")
+                guard let data = try? Data(contentsOf: metadataURL),
+                      let metadata = try? JSONDecoder().decode(ContainerMetadata.self, from: data)
+                else { continue }
+                containers.append(LinuxContainer(id: url.lastPathComponent, metadata: metadata))
+                files.append(metadataURL)
             }
-            containers.append(LinuxContainer(id: url.lastPathComponent, metadata: metadata))
         }
-        return containers.sorted { $0.metadata.installedAt < $1.metadata.installedAt }
+        return (containers, jobs, files)
     }
 
-    private nonisolated static func loadJobs(excluding containers: [LinuxContainer]) -> [ContainerCreation.Job] {
-        var jobs: [ContainerCreation.Job] = []
-        for url in items(in: containersDirectoryURL, withPrefix: installPrefix) {
-            if let data = try? Data(contentsOf: url.appendingPathComponent(installJobName)),
-               let job = try? JSONDecoder().decode(ContainerCreation.Job.self, from: data),
-               !containers.contains(where: { $0.id == job.id })
-            {
-                jobs.append(job)
-            } else {
+    private nonisolated static func reconcile(containers: [String], jobs: [String]) -> [String] {
+        for url in items(in: containersDirectoryURL, withPrefix: "") where !url.lastPathComponent.hasPrefix(trashPrefix) {
+            let name = url.lastPathComponent
+            let id = name.hasPrefix(installPrefix) ? String(name.dropFirst(installPrefix.count)) : name
+            if !jobs.contains(id), name.hasPrefix(installPrefix) || !containers.contains(id) {
                 moveToTrash(url)
             }
         }
-        return jobs
+        let missing = containers.filter { !LinuxRootImage.isInstalled(at: rootURL(for: $0)) }
+        for id in missing {
+            moveToTrash(rootURL(for: id))
+        }
+        return missing
     }
 
     private nonisolated static func items(in directory: URL, withPrefix prefix: String) -> [URL] {

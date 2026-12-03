@@ -38,6 +38,7 @@ enum AppDatabase {
         var migrator = DatabaseMigrator()
         migrator.eraseDatabaseOnSchemaChange = true
         migrator.registerMigration("0.1.0", migrate: createTables)
+        migrator.registerMigration("0.1.1", migrate: createContainerTables)
         return migrator
     }()
 
@@ -53,6 +54,24 @@ enum AppDatabase {
             t.column("energyNanojoules", .integer).notNull()
             t.column("cpuMicroseconds", .integer).notNull()
             t.primaryKey(["bucket", "isBackground", "process"])
+        }
+    }
+
+    private nonisolated static func createContainerTables(_ db: Database) throws {
+        try db.create(table: "containers") { t in
+            t.primaryKey("id", .text)
+            t.column("name", .text).notNull()
+            t.column("distributionID", .text)
+            t.column("installedAt", .datetime).notNull()
+            t.column("defaultUser", .text).notNull()
+            t.column("setupCompleted", .boolean).notNull()
+            t.column("setup", .jsonText)
+            t.column("kernel", .jsonText)
+        }
+        try db.create(table: "container_jobs") { t in
+            t.primaryKey("id", .text)
+            t.column("source", .jsonText)
+            t.column("metadata", .jsonText)
         }
     }
 }
