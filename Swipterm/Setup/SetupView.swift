@@ -122,7 +122,7 @@ struct SetupView: View {
                 Section("Configuration") {
                     Picker("Kernel", selection: clearingFocus($draft.kernel)) {
                         Text(verbatim: "Swipterm").tag(ContainerKernel.swipterm)
-                        Text("Distribution").tag(ContainerKernel.distribution)
+                        Text("Container").tag(ContainerKernel.container)
                     }
                     if isInitialSetup {
                         #if DEBUG || SIDELOAD

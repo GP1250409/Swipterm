@@ -558,9 +558,16 @@ final class LinuxSystem {
         kernel: ContainerKernel? = nil,
         generation: UInt64
     ) async {
-        let runtimeKernel = (kernel ?? container.metadata.effectiveKernel).runtimeKernel
         console = ConsoleBuffer()
         state = .booting
+        var selectedKernel = kernel ?? container.metadata.effectiveKernel
+        if case .release = selectedKernel {
+            let root = ContainerStore.rootURL(for: container.id)
+            let releases = await Task.detached { (try? LinuxRootImage.installedKernels(at: root)) ?? [] }.value
+            guard self.generation == generation else { return }
+            selectedKernel = selectedKernel.resolved(in: releases)
+        }
+        let runtimeKernel = selectedKernel.runtimeKernel
         do {
             try await bootRoot(container, kernel: runtimeKernel, generation: generation)
             store.runtime = runtime

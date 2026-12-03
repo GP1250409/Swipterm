@@ -26,7 +26,7 @@ nonisolated extension HostCommands {
             ("--url", "<url>", "A root file system archive", ""),
         ]),
         ("options", [
-            ("--kernel", "<kernel>", "Kernel to boot", ": swipterm, distribution (default: swipterm)"),
+            ("--kernel", "<kernel>", "Kernel to boot", ": swipterm, container (default: swipterm)"),
             ("--user", "<name>", "Default user", " (default: root)"),
             ("--password", "<password>", "Password of the default user", ""),
         ]),
@@ -117,7 +117,7 @@ nonisolated extension HostCommands {
                 case "--distribution":
                     LinuxDistribution.allCases.map { ($0.rawValue, $0.displayName) }
                 case "--kernel":
-                    [("swipterm", "Swipterm kernel"), ("distribution", "Distribution kernel")]
+                    [("swipterm", "Swipterm kernel"), ("container", "Container kernel")]
                 case "--shell":
                     LoginShell.allCases.map { ($0.rawValue, $0.displayName) }
                 case "--tool":
@@ -219,8 +219,8 @@ nonisolated extension HostCommands {
                 switch selection {
                 case "swipterm":
                     kernel = .swipterm
-                case "distribution":
-                    kernel = .distribution
+                case "container":
+                    kernel = .container
                 default:
                     throw Failure(message: "unknown kernel: \(selection)\n\(usage)", status: 2)
                 }
@@ -405,17 +405,15 @@ nonisolated extension HostCommands {
         var container = try await resolve(Self.single(arguments, command: "check"))
         let readiness = try await store.readiness(of: container)
         let user = container.metadata.defaultUser
-        let kernelLine = switch readiness.kernel {
+        let kernelLine = switch readiness.kernel.resolved(in: readiness.kernels) {
         case .swipterm:
             "kernel: Swipterm"
-        case .distribution:
+        case .container:
             readiness.kernels.isEmpty
                 ? "kernel: missing; install an ARM64 kernel package with its modules"
                 : "kernel: \(readiness.kernels.joined(separator: ", "))"
         case let .release(release):
-            readiness.kernels.contains(release)
-                ? "kernel: \(release)"
-                : "kernel: \(release) is missing"
+            "kernel: \(release)"
         }
         let lines = [
             kernelLine,

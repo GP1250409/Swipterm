@@ -58,6 +58,7 @@ final class ContainerCreation: Identifiable {
 
     private nonisolated enum Failure: LocalizedError {
         case missingInit
+        case missingKernel
         case exited(Int32)
         case signaled(Int32)
         case notContainer
@@ -68,6 +69,8 @@ final class ContainerCreation: Identifiable {
                 String(localized: "This archive isn’t a Swipterm container.")
             case .missingInit:
                 String(localized: "This system has no init system.")
+            case .missingKernel:
+                String(localized: "No Linux kernel was found in this archive.")
             case let .exited(code):
                 String(localized: "Initialization failed with exit status \(code).")
             case let .signaled(signal):
@@ -260,7 +263,10 @@ final class ContainerCreation: Identifiable {
                         throw KernelBootstrapError.unknownRelease
                     }
                     try await installKernel(catalogRelease.distribution, release: release, into: builder, directory: directory, console: console)
-                } else if let release, let distribution = release.distribution, try !Self.hasKernel(in: builder) {
+                } else if try !Self.hasKernel(in: builder) {
+                    guard let release, let distribution = release.distribution else {
+                        throw Failure.missingKernel
+                    }
                     try await installKernel(distribution, release: release, into: builder, directory: directory, console: console)
                 }
             }

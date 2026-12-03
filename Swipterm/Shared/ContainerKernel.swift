@@ -3,18 +3,30 @@ import SwiptermKit
 
 nonisolated enum ContainerKernel: Hashable, Sendable {
     case swipterm
-    case distribution
+    case container
     case release(String)
 
     var runtimeKernel: LinuxRuntime.Configuration.Kernel {
         switch self {
         case .swipterm:
             .native(.swipterm)
-        case .distribution:
+        case .container:
             .installed
         case let .release(release):
             .release(release)
         }
+    }
+
+    func resolved(in releases: [String]) -> ContainerKernel {
+        if case let .release(release) = self, !releases.contains(release) {
+            .container
+        } else {
+            self
+        }
+    }
+
+    func isInstalled(in releases: [String]) -> Bool {
+        self == .swipterm || !releases.isEmpty
     }
 }
 
@@ -24,8 +36,8 @@ extension ContainerKernel: Codable {
         switch rawValue {
         case "swipterm":
             self = .swipterm
-        case "distribution":
-            self = .distribution
+        case "container":
+            self = .container
         default:
             self = .release(rawValue)
         }
@@ -36,8 +48,8 @@ extension ContainerKernel: Codable {
         switch self {
         case .swipterm:
             try container.encode("swipterm")
-        case .distribution:
-            try container.encode("distribution")
+        case .container:
+            try container.encode("container")
         case let .release(release):
             try container.encode(release)
         }

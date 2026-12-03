@@ -43,15 +43,7 @@ nonisolated struct ContainerReadiness: Sendable {
     let release: OSRelease?
 
     var isReady: Bool {
-        let hasKernel = switch kernel {
-        case .swipterm:
-            true
-        case .distribution:
-            !kernels.isEmpty
-        case let .release(release):
-            kernels.contains(release)
-        }
-        return hasKernel && hasInit && hasDefaultUser
+        kernel.isInstalled(in: kernels) && hasInit && hasDefaultUser
     }
 }
 
@@ -70,7 +62,7 @@ nonisolated struct ContainerMetadata: Codable, Equatable, Sendable {
     var kernel: ContainerKernel?
 
     var effectiveKernel: ContainerKernel {
-        kernel ?? .distribution
+        kernel ?? .container
     }
 
     var distribution: LinuxDistribution? {

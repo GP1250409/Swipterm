@@ -10,7 +10,7 @@ struct ContainerView: View {
     @Environment(ContainerStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var dataSize: Int64?
-    @State private var installedKernels: [String] = []
+    @State private var installedKernels: [String]?
     @State private var isConfirmingExport = false
     @State private var isConfirmingDelete = false
     @State private var exportTask: Task<Void, Never>?
@@ -59,28 +59,24 @@ struct ContainerView: View {
                         EmptyView()
                     }
                 }
-                Section {
+                Section("Configuration") {
                     let selectedKernel = container.metadata.effectiveKernel
-                    let releases: [String] = if case let .release(release) = selectedKernel, !installedKernels.contains(release) {
-                        [release] + installedKernels
-                    } else {
-                        installedKernels
-                    }
                     Picker("Kernel", selection: Binding {
                         selectedKernel
                     } set: { kernel in
                         updateKernel(kernel)
                     }) {
                         Text(verbatim: "Swipterm").tag(ContainerKernel.swipterm)
-                        Text("Distribution").tag(ContainerKernel.distribution)
-                        if !releases.isEmpty {
+                        Text("Container").tag(ContainerKernel.container)
+                        if let installedKernels, !installedKernels.isEmpty {
                             Section {
-                                ForEach(releases, id: \.self) { release in
+                                ForEach(installedKernels, id: \.self) { release in
                                     Text(verbatim: release).tag(ContainerKernel.release(release))
                                 }
                             }
                         }
                     }
+                    .disabled(installedKernels == nil)
                 }
                 Section("Actions") {
                     if !isActive {
@@ -165,11 +161,26 @@ struct ContainerView: View {
                 }.value
                 dataSize = size
                 installedKernels = kernels
+                let kernel = container.metadata.effectiveKernel.resolved(in: kernels)
+                if kernel != container.metadata.effectiveKernel {
+                    var updated = container
+                    updated.metadata.kernel = kernel
+                    store.update(updated)
+                }
             }
         }
     }
 
     private func updateKernel(_ kernel: ContainerKernel) {
+        guard let installedKernels else { return }
+        guard kernel.isInstalled(in: installedKernels) else {
+            failure = Failure(
+                title: "Missing Kernel in Container",
+                message: String(localized: "No Linux kernel is installed in this container. Install one and try again.")
+            )
+            isPresentingFailure = true
+            return
+        }
         var container = container
         container.metadata.kernel = kernel
         store.update(container)

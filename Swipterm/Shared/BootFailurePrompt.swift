@@ -149,8 +149,8 @@ private struct BootRecoveryKernelsView: View {
                     switch kernel {
                     case .swipterm:
                         Text(verbatim: "Swipterm")
-                    case .distribution:
-                        Text("Distribution")
+                    case .container:
+                        Text("Container")
                     case let .release(release):
                         Text(verbatim: release)
                     }
