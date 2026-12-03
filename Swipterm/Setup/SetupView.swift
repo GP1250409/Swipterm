@@ -159,6 +159,8 @@ struct SetupView: View {
                                 .multilineTextAlignment(.trailing)
                                 .disableAutocorrection(true)
                                 .textInputAutocapitalization(.never)
+                                .submitLabel(.next)
+                                .onSubmit { focusedField = .password }
                         }
                     }
                     LabeledContentCompat("Password") {
