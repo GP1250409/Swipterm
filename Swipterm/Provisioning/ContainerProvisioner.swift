@@ -347,6 +347,9 @@ nonisolated enum ContainerProvisioner {
 
     collect_packages() {
         packages=
+        if [ "$user" != root ] && ! have sudo; then
+            add sudo
+        fi
         case "${SWIPTERM_SHELL:-}:$SWIPTERM_DISTRIBUTION" in
         bash:*) have bash || add bash ;;
         zsh:*) have zsh || add zsh ;;
@@ -460,7 +463,6 @@ nonisolated enum ContainerProvisioner {
             fi
         fi
         if [ "$SWIPTERM_DISTRIBUTION" = alpine ]; then
-            have sudo || add sudo
             if want_tool pnpm || want_tool bun || want_agent claude-code; then
                 add libgcc libstdc++
             fi
