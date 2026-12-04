@@ -2,7 +2,9 @@ import Foundation
 
 final class AppServices {
     let settings: AppSettings
-    let location: HostLocation
+    #if DEBUG || SIDELOAD || TESTFLIGHT
+        let location: HostLocation
+    #endif
     let pasteStaging = HostPasteStaging()
     let fonts: ImportedFontStore
     let catalog = LinuxDistributionCatalogStore()
@@ -19,7 +21,9 @@ final class AppServices {
         let preferences = PreferenceStore(database: database)
         let clipboard = HostClipboard()
         settings = AppSettings(store: preferences)
-        location = HostLocation(settings: settings)
+        #if DEBUG || SIDELOAD || TESTFLIGHT
+            location = HostLocation(settings: settings)
+        #endif
         fonts = ImportedFontStore(settings: settings)
         containers = ContainerStore(preferences: preferences, database: database)
         powerUsage = PowerUsageStore(database: database)
@@ -27,15 +31,26 @@ final class AppServices {
         #if DEBUG || SIDELOAD
             jit = SwiptJIT(store: preferences)
         #endif
-        system = LinuxSystem(
-            store: containers,
-            settings: settings,
-            location: location,
-            clipboard: clipboard,
-            pasteStaging: pasteStaging,
-            catalog: catalog,
-            powerUsage: powerUsage,
-            portForwarding: portForwarding
-        )
+        #if DEBUG || SIDELOAD || TESTFLIGHT
+            system = LinuxSystem(
+                store: containers,
+                settings: settings,
+                location: location,
+                clipboard: clipboard,
+                pasteStaging: pasteStaging,
+                catalog: catalog,
+                powerUsage: powerUsage,
+                portForwarding: portForwarding
+            )
+        #else
+            system = LinuxSystem(
+                store: containers,
+                clipboard: clipboard,
+                pasteStaging: pasteStaging,
+                catalog: catalog,
+                powerUsage: powerUsage,
+                portForwarding: portForwarding
+            )
+        #endif
     }
 }

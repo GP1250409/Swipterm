@@ -15,8 +15,10 @@ final class AppSettings {
         static let darkConfig = "darkConfig"
         static let fontFamily = "fontFamily"
         static let fontSize = "fontSize"
-        static let caffeinateAvailable = "caffeinateAvailable"
-        static let caffeinateEnabled = "caffeinateEnabled"
+        #if DEBUG || SIDELOAD || TESTFLIGHT
+            static let caffeinateAvailable = "caffeinateAvailable"
+            static let caffeinateEnabled = "caffeinateEnabled"
+        #endif
         static let shortcuts = "shortcuts"
     }
 
@@ -44,13 +46,15 @@ final class AppSettings {
         didSet { saveTerminalAppearance(fontSize, for: Key.fontSize) }
     }
 
-    var isCaffeinateAvailable: Bool {
-        didSet { store.set(isCaffeinateAvailable, for: Key.caffeinateAvailable) }
-    }
+    #if DEBUG || SIDELOAD || TESTFLIGHT
+        var isCaffeinateAvailable: Bool {
+            didSet { store.set(isCaffeinateAvailable, for: Key.caffeinateAvailable) }
+        }
 
-    var isCaffeinateEnabled: Bool {
-        didSet { store.set(isCaffeinateEnabled, for: Key.caffeinateEnabled) }
-    }
+        var isCaffeinateEnabled: Bool {
+            didSet { store.set(isCaffeinateEnabled, for: Key.caffeinateEnabled) }
+        }
+    #endif
 
     var shortcuts: [TerminalShortcut] {
         didSet { store.set(shortcuts, for: Key.shortcuts) }
@@ -66,8 +70,10 @@ final class AppSettings {
         darkConfig = store.value(String.self, for: Key.darkConfig) ?? ""
         fontFamily = store.value(String.self, for: Key.fontFamily) ?? ""
         fontSize = store.value(Double.self, for: Key.fontSize) ?? 10
-        isCaffeinateAvailable = store.value(Bool.self, for: Key.caffeinateAvailable) ?? false
-        isCaffeinateEnabled = store.value(Bool.self, for: Key.caffeinateEnabled) ?? false
+        #if DEBUG || SIDELOAD || TESTFLIGHT
+            isCaffeinateAvailable = store.value(Bool.self, for: Key.caffeinateAvailable) ?? false
+            isCaffeinateEnabled = store.value(Bool.self, for: Key.caffeinateEnabled) ?? false
+        #endif
         shortcuts = store.value([TerminalShortcut].self, for: Key.shortcuts) ?? []
     }
 

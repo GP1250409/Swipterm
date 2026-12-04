@@ -27,11 +27,13 @@ struct SwiptermApp: App {
             .environment(services.containers)
             .environment(services.powerUsage)
             .environment(services.settings)
-            .environment(services.location)
             .environment(services.catalog)
             .environment(services.fonts)
+            #if DEBUG || SIDELOAD || TESTFLIGHT
+                .environment(services.location)
+            #endif
             #if DEBUG || SIDELOAD
-                .environment(services.jit)
+            .environment(services.jit)
             #endif
         }
     }
