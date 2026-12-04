@@ -34,11 +34,18 @@ final class PortForwardingStore {
     }
 
     func setForwarding(_ enabled: Bool, for port: LinuxPort, in containerID: String) {
-        update([port], in: containerID) { $0.isForwarded = enabled }
+        update([port], in: containerID) {
+            $0.isForwarded = enabled
+            $0.isSeen = !enabled
+        }
     }
 
     func markSeen(_ ports: [LinuxPort], in containerID: String) {
         update(ports, in: containerID) { $0.isSeen = true }
+    }
+
+    func clearSeen(_ ports: [LinuxPort], in containerID: String) {
+        update(ports, in: containerID) { $0.isSeen = false }
     }
 
     func removeAll(in containerID: String) {

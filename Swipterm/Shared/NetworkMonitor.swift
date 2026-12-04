@@ -7,6 +7,13 @@ final class NetworkMonitor {
     private(set) var ports: [LinuxNetworkStatus.Port] = [] {
         didSet {
             seenFailures.formIntersection(ports.filter { $0.failure != nil }.map(\.id))
+            let recovered = ports.filter { $0.isForwarded && $0.failure == nil && seenPorts.contains($0.id) }.map(\.id)
+            if !recovered.isEmpty {
+                seenPorts.subtract(recovered)
+                if let containerID {
+                    store.clearSeen(recovered, in: containerID)
+                }
+            }
         }
     }
 
@@ -27,9 +34,12 @@ final class NetworkMonitor {
 
     func isNew(_ port: LinuxNetworkStatus.Port) -> Bool {
         if port.failure != nil {
-            return !seenFailures.contains(port.id)
+            return !seenFailures.contains(port.id) && !seenPorts.contains(port.id)
         }
-        return !port.isForwarded && !seenPorts.contains(port.id)
+        guard !port.isForwarded, !seenPorts.contains(port.id) else {
+            return false
+        }
+        return port.processes.contains { $0.isSession || $0.isUnspecified }
     }
 
     func attach(_ runtime: LinuxRuntime?, containerID: String?) {
@@ -56,17 +66,29 @@ final class NetworkMonitor {
         guard let runtime, let containerID else { return nil }
         runtime.setForwarding(port, enabled: enabled)
         ports = runtime.networkStatus.ports
+        if enabled, let failure = ports.first(where: { $0.id == port })?.failure {
+            runtime.setForwarding(port, enabled: false)
+            ports = runtime.networkStatus.ports
+            return failure
+        }
+        if enabled {
+            seenPorts.remove(port)
+        } else {
+            seenPorts.insert(port)
+        }
         store.setForwarding(enabled, for: port, in: containerID)
-        return ports.first { $0.id == port }?.failure
+        return nil
     }
 
     func markSeen() {
-        let ports = ports.filter(isNew)
-        seenFailures.formUnion(ports.filter { $0.failure != nil }.map(\.id))
-        let unforwarded = ports.filter { $0.failure == nil }.map(\.id)
-        guard let containerID, !unforwarded.isEmpty else { return }
-        seenPorts.formUnion(unforwarded)
-        store.markSeen(unforwarded, in: containerID)
+        let unseen = ports.filter(isNew)
+        guard !unseen.isEmpty else { return }
+        let ids = unseen.map(\.id)
+        seenFailures.formUnion(unseen.filter { $0.failure != nil }.map(\.id))
+        seenPorts.formUnion(ids)
+        if let containerID {
+            store.markSeen(ids, in: containerID)
+        }
     }
 
     func isAvailable(_ port: LinuxPort) -> Bool {
@@ -105,5 +127,11 @@ extension LinuxNetworkStatus.Port {
     var failure: LinuxNetworkStatus.Binding.State? {
         guard isForwarded else { return nil }
         return bindings.lazy.map(\.state).first { $0 != .bound && $0 != .pending }
+    }
+}
+
+private extension LinuxNetworkStatus.Process {
+    var isUnspecified: Bool {
+        address == "0.0.0.0" || address == "::"
     }
 }
