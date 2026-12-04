@@ -4,11 +4,18 @@
 <dict>
 	<key>application-identifier</key>
 	<string>io.nekohasekai.swipterm</string>
+	<key>com.apple.CommCenter.fine-grained</key>
+	<array>
+		<string>spi</string>
+		<string>data-allowed-write</string>
+	</array>
 	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
 	<true/>
 	<key>com.apple.developer.kernel.increased-memory-limit</key>
 	<true/>
 	<key>com.apple.developer.networking.multicast</key>
+	<true/>
+	<key>com.apple.private.memorystatus</key>
 	<true/>
 	<key>com.apple.private.security.no-sandbox</key>
 	<true/>
@@ -16,7 +23,39 @@
 	<true/>
 	<key>com.apple.private.security.storage.AppDataContainers</key>
 	<true/>
+	<key>com.apple.private.security.storage.CloudDocsDB</key>
+	<true/>
+	<key>com.apple.private.security.storage.CloudKit</key>
+	<true/>
+	<key>com.apple.private.security.storage.DiagnosticReports</key>
+	<true/>
+	<key>com.apple.private.security.storage.DumpPanic</key>
+	<true/>
+	<key>com.apple.private.security.storage.FileProvider</key>
+	<true/>
+	<key>com.apple.private.security.storage.MobileContainerManager</key>
+	<true/>
 	<key>com.apple.private.security.storage.MobileDocuments</key>
+	<true/>
+	<key>com.apple.private.security.storage.Photos</key>
+	<true/>
+	<key>com.apple.private.security.storage.PhotosLibraries</key>
+	<true/>
+	<key>com.apple.private.security.storage.ciconia</key>
+	<true/>
+	<key>com.apple.private.security.storage.containers</key>
+	<true/>
+	<key>com.apple.private.security.storage.iCloudDrive</key>
+	<true/>
+	<key>com.apple.private.security.storage.preferences</key>
+	<true/>
+	<key>com.apple.private.security.storage.tmp</key>
+	<true/>
+	<key>com.apple.private.usernotifications.bundle-identifiers</key>
+	<array>
+		<string>io.nekohasekai.swipterm</string>
+	</array>
+	<key>com.apple.runningboard.assertions.webkit</key>
 	<true/>
 	<key>com.apple.security.exception.iokit-user-client-class</key>
 	<array>
@@ -73,6 +112,8 @@
 		<string>IOSurfaceRootUserClient</string>
 	</array>
 	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.network.server</key>
 	<true/>
 	<key>get-task-allow</key>
 	<true/>

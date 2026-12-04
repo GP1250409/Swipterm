@@ -122,6 +122,9 @@
 
         @PerceptionIgnored private let manager = CLLocationManager()
         @PerceptionIgnored private let settings: AppSettings
+        #if DEBUG || SIDELOAD
+            @PerceptionIgnored private let backgroundAssertion = UnsandboxedBackgroundAssertion()
+        #endif
         @PerceptionIgnored private var isUpdating = false
         @PerceptionIgnored private var isContainerActive = false
         @PerceptionIgnored private var requestedAlwaysUpgrade = false
@@ -148,6 +151,14 @@
         }
 
         func setCaffeinateEnabled(_ isEnabled: Bool) {
+            #if DEBUG || SIDELOAD
+                if UnsandboxedPlatform.isActive {
+                    pendingUICaffeinateAuthorization = false
+                    settings.isCaffeinateEnabled = isEnabled
+                    reconcile()
+                    return
+                }
+            #endif
             guard isEnabled else {
                 pendingUICaffeinateAuthorization = false
                 settings.isCaffeinateEnabled = false
@@ -167,6 +178,13 @@
 
         func enableCaffeinateFromCommand() async throws {
             settings.isCaffeinateAvailable = true
+            #if DEBUG || SIDELOAD
+                if UnsandboxedPlatform.isActive {
+                    settings.isCaffeinateEnabled = true
+                    reconcile()
+                    return
+                }
+            #endif
             try await requestAuthorizationIfNeeded()
             if let failure = authorizationFailure {
                 settings.isCaffeinateEnabled = false
@@ -304,7 +322,15 @@
 
         func reconcile() {
             let inBackground = UIApplication.shared.applicationState == .background
-            if settings.isCaffeinateEnabled {
+            let caffeinateWantsUpdate = settings.isCaffeinateEnabled && isContainerActive
+            var usesBackgroundAssertion = false
+            #if DEBUG || SIDELOAD
+                if UnsandboxedPlatform.isActive {
+                    usesBackgroundAssertion = backgroundAssertion.setActive(caffeinateWantsUpdate) || !caffeinateWantsUpdate
+                }
+            #endif
+            let locationCaffeinate = caffeinateWantsUpdate && !usesBackgroundAssertion
+            if locationCaffeinate {
                 switch authorization {
                 case .notDetermined where !inBackground:
                     manager.requestWhenInUseAuthorization()
@@ -323,10 +349,9 @@
                 }
             }
 
-            let caffeinateWantsUpdate = settings.isCaffeinateEnabled && isContainerActive
-            let wantsUpdate = caffeinateWantsUpdate || !leases.isEmpty
+            let wantsUpdate = locationCaffeinate || !leases.isEmpty
             let hasAuthorization = authorization == .authorizedAlways || authorization == .authorizedWhenInUse
-            let canStart = hasAuthorization && (authorization == .authorizedAlways || isKeepingBackgroundAlive || !inBackground)
+            let canStart = hasAuthorization && (authorization == .authorizedAlways || isUpdating || !inBackground)
 
             guard wantsUpdate, canStart else {
                 if isUpdating {
@@ -336,14 +361,18 @@
                 if manager.allowsBackgroundLocationUpdates {
                     manager.allowsBackgroundLocationUpdates = false
                 }
-                isKeepingBackgroundAlive = false
+                #if DEBUG || SIDELOAD
+                    isKeepingBackgroundAlive = backgroundAssertion.isActive
+                #else
+                    isKeepingBackgroundAlive = false
+                #endif
                 return
             }
 
             var accuracies: [Accuracy] = leases.values.map { lease in
                 lease.accuracy ?? (accuracyAuthorization == .fullAccuracy ? .best : .reduced)
             }
-            if caffeinateWantsUpdate {
+            if locationCaffeinate {
                 accuracies.append(.threeKilometers)
             }
             let accuracyValue = accuracies.max()!.coreLocationValue

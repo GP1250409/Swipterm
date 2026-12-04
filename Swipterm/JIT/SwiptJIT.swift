@@ -127,7 +127,7 @@
                 if #available(iOS 26, *) {
                     return
                 }
-                guard !isTraced, !isCodeSigningDebugged, hasNoSandboxEntitlement, let executable = CommandLine.unsafeArgv[0] else {
+                guard !isTraced, !isCodeSigningDebugged, UnsandboxedPlatform.isActive, let executable = CommandLine.unsafeArgv[0] else {
                     return
                 }
                 var childArgument = Array(jitChildArgument.utf8CString)
@@ -148,25 +148,6 @@
                     _ = kill(pid, SIGTERM)
                     _ = waitpid(pid, nil, 0)
                 }
-            }
-
-            private nonisolated static var hasNoSandboxEntitlement: Bool {
-                let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
-                guard let createSymbol = dlsym(rtldDefault, "SecTaskCreateFromSelf"),
-                      let copySymbol = dlsym(rtldDefault, "SecTaskCopyValueForEntitlement")
-                else {
-                    return false
-                }
-                typealias SecTaskCreate = @convention(c) (CFAllocator?) -> Unmanaged<CFTypeRef>?
-                typealias SecTaskCopy = @convention(c) (CFTypeRef, CFString, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFTypeRef>?
-                let create = unsafeBitCast(createSymbol, to: SecTaskCreate.self)
-                let copy = unsafeBitCast(copySymbol, to: SecTaskCopy.self)
-                guard let task = create(nil)?.takeRetainedValue(),
-                      let value = copy(task, "com.apple.private.security.no-sandbox" as CFString, nil)?.takeRetainedValue()
-                else {
-                    return false
-                }
-                return (value as? Bool) == true
             }
 
             private nonisolated static func currentEnviron() -> UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>? {

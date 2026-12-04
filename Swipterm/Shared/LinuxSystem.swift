@@ -150,7 +150,15 @@ final class LinuxSystem {
         func bootstrap() {
             guard !bootstrapped else { return }
             bootstrapped = true
-            URLSession.shared.dataTask(with: URL(string: "https://captive.apple.com")!) { _, _, _ in }.resume()
+            #if DEBUG || SIDELOAD
+                if UnsandboxedPlatform.isActive {
+                    UnsandboxedPlatform.allowNetworkAccess()
+                } else {
+                    URLSession.shared.dataTask(with: URL(string: "https://captive.apple.com")!) { _, _, _ in }.resume()
+                }
+            #else
+                URLSession.shared.dataTask(with: URL(string: "https://captive.apple.com")!) { _, _, _ in }.resume()
+            #endif
 
             let generation = beginOperation()
             activeTask = Task {
@@ -263,6 +271,9 @@ final class LinuxSystem {
         await acquireMachine()
         defer { releaseMachine() }
         try Task.checkCancellation()
+        #if DEBUG || SIDELOAD
+            UnsandboxedPlatform.removeMemoryLimit()
+        #endif
         let configuration = LinuxRuntime.Configuration(root: root, initMode: .managed, kernel: kernel, hostname: hostname)
         let managed = try await LinuxRuntime.boot(configuration) { runtime in
             try await runtime.fileSystem.writeFile("/etc/hostname", contents: Data("\(hostname)\n".utf8), permissions: 0o644)
@@ -284,6 +295,9 @@ final class LinuxSystem {
     func guestActivityDidChange() {
         #if (DEBUG || SIDELOAD || TESTFLIGHT) && (!SWIPTERM_STORE_SCREENSHOTS || !targetEnvironment(simulator))
             location.updateContainerActive(state.runsGuest || store.creations.contains { $0.state == .running })
+        #endif
+        #if DEBUG || SIDELOAD
+            UnsandboxedPlatform.removeMemoryLimit()
         #endif
     }
 
@@ -510,6 +524,9 @@ final class LinuxSystem {
         consoleBoot = boot
         let normalizer = ConsoleNewlineNormalizer()
         let metadata = container.metadata
+        #if DEBUG || SIDELOAD
+            UnsandboxedPlatform.removeMemoryLimit()
+        #endif
         #if DEBUG || SIDELOAD || TESTFLIGHT
             let commands = HostCommands(system: self, store: store, settings: settings, location: location, catalog: catalog)
         #else
@@ -743,6 +760,9 @@ final class LinuxSystem {
     }
 
     private func handleDidEnterBackground() {
+        #if DEBUG || SIDELOAD
+            UnsandboxedPlatform.removeMemoryLimit()
+        #endif
         let wasInBackground = isInBackground
         isInBackground = true
         enqueuePowerUsageFlush(isBackground: wasInBackground)
@@ -771,6 +791,9 @@ final class LinuxSystem {
     }
 
     private func handleWillEnterForeground() {
+        #if DEBUG || SIDELOAD
+            UnsandboxedPlatform.removeMemoryLimit()
+        #endif
         let wasInBackground = isInBackground
         isInBackground = false
         endBackgroundTaskIfNeeded()
