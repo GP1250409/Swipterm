@@ -11,6 +11,7 @@ nonisolated struct HostCommands: Sendable {
         let settings: AppSettings
         let location: HostLocation
     #endif
+    let hostMounts: HostMountStore
     let catalog: LinuxDistributionCatalogStore
 
     struct Failure: LocalizedError {
@@ -42,11 +43,17 @@ nonisolated struct HostCommands: Sendable {
         ("nushell", "Nushell completion script"),
     ]
 
+    private static let mountCommandEntry: (name: String, arguments: String, description: String) = HostMount.allowsArbitraryPaths
+        ? ("mount", "[options] [<host-dir> [<dir>]]", "Mount a host directory")
+        : ("mount", "", "List mounted host directories")
+
     #if DEBUG || SIDELOAD || TESTFLIGHT
         private static let commands: [(name: String, arguments: String, description: String)] = [
             ("open", "<url>", "Open a URL on the host"),
             ("location", "[options]", "Read device location"),
             ("caffeinate", "[\(caffeinateModes.map(\.value).joined(separator: "|"))]", "Manage background execution"),
+            mountCommandEntry,
+            ("umount", "<dir>", "Unmount a host directory"),
             ("container", "<command>", "Manage other containers"),
             ("completion", "<\(completionShells.map(\.value).joined(separator: "|"))>", "Generate shell completion script"),
         ]
@@ -70,13 +77,17 @@ nonisolated struct HostCommands: Sendable {
     #else
         private static let commands: [(name: String, arguments: String, description: String)] = [
             ("open", "<url>", "Open a URL on the host"),
+            mountCommandEntry,
+            ("umount", "<dir>", "Unmount a host directory"),
             ("container", "<command>", "Manage other containers"),
             ("completion", "<\(completionShells.map(\.value).joined(separator: "|"))>", "Generate shell completion script"),
         ]
     #endif
 
     private static let swiptermUsage = usage("swipterm <command> [options]", [
-        ("commands", (commands + [("help", "[command]", "Show help for a command")]).map { ("\($0.name) \($0.arguments)", $0.description) }),
+        ("commands", (commands + [("help", "[command]", "Show help for a command")]).map {
+            ($0.arguments.isEmpty ? $0.name : "\($0.name) \($0.arguments)", $0.description)
+        }),
     ])
 
     #if DEBUG || SIDELOAD || TESTFLIGHT
@@ -295,6 +306,12 @@ nonisolated struct HostCommands: Sendable {
                     try await invocation.standardOutput.write(Data(Self.caffeinateUsage.utf8))
                     return 0
             #endif
+            case "mount":
+                try await invocation.standardOutput.write(Data(Self.mountUsage.utf8))
+                return 0
+            case "umount", "unmount":
+                try await invocation.standardOutput.write(Data(Self.umountUsage.utf8))
+                return 0
             case "container":
                 try await invocation.standardOutput.write(Data(Self.containerUsage.utf8))
                 return 0
@@ -313,6 +330,10 @@ nonisolated struct HostCommands: Sendable {
             case "caffeinate":
                 return try await handleCaffeinate(invocation, arguments: rest)
         #endif
+        case "mount":
+            return try await handleMount(invocation, arguments: rest)
+        case "umount", "unmount":
+            return try await handleUnmount(invocation, arguments: rest)
         case "container":
             return try await handleContainer(invocation, arguments: rest)
         case "completion":
@@ -446,10 +467,12 @@ nonisolated struct HostCommands: Sendable {
             }
         }
         let words = index < arguments.endIndex ? Array(arguments[index...]) : [""]
-        let containers = await MainActor.run {
-            store.containers.filter { $0.id != store.activeContainerID }.map(\.metadata.name)
+        let (containers, mounts): ([String], [(guestPath: String, hostLabel: String)]) = await MainActor.run {
+            let names = store.containers.filter { $0.id != store.activeContainerID }.map(\.metadata.name)
+            let activeMounts = hostMounts.entries.map { ($0.mount.guestPath, $0.mount.displayHost) }
+            return (names, activeMounts)
         }
-        let items = Self.completionCandidates(for: words, containers: containers)
+        let items = Self.completionCandidates(for: words, containers: containers, mounts: mounts)
         guard !items.isEmpty else {
             return 0
         }
@@ -465,7 +488,11 @@ nonisolated struct HostCommands: Sendable {
         return 0
     }
 
-    private static func completionCandidates(for words: [String], containers: [String]) -> [(value: String, description: String)] {
+    private static func completionCandidates(
+        for words: [String],
+        containers: [String],
+        mounts: [(guestPath: String, hostLabel: String)]
+    ) -> [(value: String, description: String)] {
         let subcommands = commands.map { (value: $0.name, description: $0.description) }
         let first = words[0]
         if words.count == 1 {
@@ -500,6 +527,12 @@ nonisolated struct HostCommands: Sendable {
 
         case "container":
             return containerCompletionCandidates(for: Array(words.dropFirst()), containers: containers)
+
+        case "mount":
+            return mountCompletionCandidates(for: Array(words.dropFirst()))
+
+        case "umount", "unmount":
+            return unmountCompletionCandidates(for: Array(words.dropFirst()), mounts: mounts)
 
         #if DEBUG || SIDELOAD || TESTFLIGHT
             case "caffeinate":

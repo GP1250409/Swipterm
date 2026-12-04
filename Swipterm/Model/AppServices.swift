@@ -11,6 +11,7 @@ final class AppServices {
     let containers: ContainerStore
     let powerUsage: PowerUsageStore
     let portForwarding: PortForwardingStore
+    let hostMounts: HostMountStore
     let system: LinuxSystem
     #if DEBUG || SIDELOAD
         let jit: SwiptJIT
@@ -28,6 +29,7 @@ final class AppServices {
         containers = ContainerStore(preferences: preferences, database: database)
         powerUsage = PowerUsageStore(database: database)
         portForwarding = PortForwardingStore(database: database)
+        hostMounts = HostMountStore(database: database)
         #if DEBUG || SIDELOAD
             jit = SwiptJIT(store: preferences)
         #endif
@@ -36,6 +38,7 @@ final class AppServices {
                 store: containers,
                 settings: settings,
                 location: location,
+                hostMounts: hostMounts,
                 clipboard: clipboard,
                 pasteStaging: pasteStaging,
                 catalog: catalog,
@@ -45,6 +48,7 @@ final class AppServices {
         #else
             system = LinuxSystem(
                 store: containers,
+                hostMounts: hostMounts,
                 clipboard: clipboard,
                 pasteStaging: pasteStaging,
                 catalog: catalog,

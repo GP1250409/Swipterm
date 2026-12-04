@@ -80,6 +80,7 @@ final class LinuxSystem {
         @PerceptionIgnored private let settings: AppSettings
         @PerceptionIgnored private let location: HostLocation
     #endif
+    @PerceptionIgnored private let hostMounts: HostMountStore
     @PerceptionIgnored private let clipboard: HostClipboard
     @PerceptionIgnored private let pasteStaging: HostPasteStaging
     @PerceptionIgnored private let catalog: LinuxDistributionCatalogStore
@@ -90,6 +91,7 @@ final class LinuxSystem {
             store: ContainerStore,
             settings: AppSettings,
             location: HostLocation,
+            hostMounts: HostMountStore,
             clipboard: HostClipboard,
             pasteStaging: HostPasteStaging,
             catalog: LinuxDistributionCatalogStore,
@@ -101,6 +103,7 @@ final class LinuxSystem {
             network = NetworkMonitor(store: portForwarding)
             self.settings = settings
             self.location = location
+            self.hostMounts = hostMounts
             self.clipboard = clipboard
             self.pasteStaging = pasteStaging
             self.catalog = catalog
@@ -115,6 +118,7 @@ final class LinuxSystem {
     #else
         init(
             store: ContainerStore,
+            hostMounts: HostMountStore,
             clipboard: HostClipboard,
             pasteStaging: HostPasteStaging,
             catalog: LinuxDistributionCatalogStore,
@@ -124,6 +128,7 @@ final class LinuxSystem {
             self.store = store
             self.portForwarding = portForwarding
             network = NetworkMonitor(store: portForwarding)
+            self.hostMounts = hostMounts
             self.clipboard = clipboard
             self.pasteStaging = pasteStaging
             self.catalog = catalog
@@ -416,6 +421,7 @@ final class LinuxSystem {
         runtime = nil
         if let current {
             store.runtimeDidStop()
+            hostMounts.runtimeDidStop()
             clipboard.detach(from: current)
             pasteStaging.detach(from: current)
             return (current, wasBackground)
@@ -528,10 +534,24 @@ final class LinuxSystem {
             UnsandboxedPlatform.removeMemoryLimit()
         #endif
         #if DEBUG || SIDELOAD || TESTFLIGHT
-            let commands = HostCommands(system: self, store: store, settings: settings, location: location, catalog: catalog)
+            let commands = HostCommands(
+                system: self,
+                store: store,
+                settings: settings,
+                location: location,
+                hostMounts: hostMounts,
+                catalog: catalog
+            )
         #else
-            let commands = HostCommands(system: self, store: store, catalog: catalog)
+            let commands = HostCommands(
+                system: self,
+                store: store,
+                hostMounts: hostMounts,
+                catalog: catalog
+            )
         #endif
+        let savedMounts = hostMounts.savedMounts
+        let bootMounts = HostMountStore.BootState()
         let clipboard = clipboard
         let pasteStaging = pasteStaging
         let removesLegacyMetadata = store.hasLegacyGuestMetadata(container.id)
@@ -581,6 +601,9 @@ final class LinuxSystem {
                     try await runtime.registerDevice(at: "/dev/clipboard", handler: ClipboardDevice(clipboard: clipboard))
                 } catch let error as LinuxError where error == .ENODEV {}
                 clipboard.attach(to: runtime)
+                if !savedMounts.isEmpty {
+                    await bootMounts.mount(savedMounts, on: runtime)
+                }
                 try await commands.register(on: runtime)
             }
         } catch {
@@ -594,6 +617,7 @@ final class LinuxSystem {
         if removesLegacyMetadata {
             store.didRemoveLegacyGuestMetadata(container.id)
         }
+        hostMounts.attach(bootedRuntime, state: bootMounts)
         runtime = bootedRuntime
         runtimeBoot = boot
         if isSuspended {

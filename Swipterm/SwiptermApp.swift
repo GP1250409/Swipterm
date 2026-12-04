@@ -30,6 +30,7 @@ struct SwiptermApp: App {
             .environment(services.settings)
             .environment(services.catalog)
             .environment(services.fonts)
+            .environment(services.hostMounts)
             #if DEBUG || SIDELOAD || TESTFLIGHT
                 .environment(services.location)
             #endif

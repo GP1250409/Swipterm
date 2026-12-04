@@ -6,6 +6,8 @@ enum ContainerRoute: Hashable {
     case container(String)
     case creation(String)
     case newContainer
+    case newMount
+    case editMount(HostMountStore.Entry)
 }
 
 struct ContainerListSection<Row: View, CreationRow: View>: View {
@@ -131,6 +133,10 @@ struct ContainerDestinationModifier: ViewModifier {
                                 draft = SetupDraft()
                                 path = path.dropLast() + [.creation(creation.id)]
                             }
+                        case .newMount:
+                            HostMountEditorView(existing: nil)
+                        case let .editMount(entry):
+                            HostMountEditorView(existing: entry)
                         }
                     }
                 }

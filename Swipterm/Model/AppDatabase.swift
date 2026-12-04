@@ -39,6 +39,7 @@ enum AppDatabase {
         migrator.eraseDatabaseOnSchemaChange = true
         migrator.registerMigration("0.1.0", migrate: createTables)
         migrator.registerMigration("0.1.1", migrate: createContainerTables)
+        migrator.registerMigration("0.1.2", migrate: createHostMountTables)
         return migrator
     }()
 
@@ -80,6 +81,16 @@ enum AppDatabase {
             t.column("isForwarded", .boolean)
             t.column("isSeen", .boolean).notNull()
             t.primaryKey(["containerID", "transportProtocol", "port"])
+        }
+    }
+
+    private nonisolated static func createHostMountTables(_ db: Database) throws {
+        try db.create(table: "host_mounts") { t in
+            t.primaryKey("guestPath", .text)
+            t.column("hostPath", .text).notNull()
+            t.column("displayName", .text)
+            t.column("bookmark", .blob)
+            t.column("isReadOnly", .boolean).notNull()
         }
     }
 }
