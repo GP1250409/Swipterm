@@ -1,39 +1,29 @@
 import Foundation
 import SwiptermKit
+import UIKit
+import UniformTypeIdentifiers
 
 nonisolated extension HostCommands {
     private static let mountOptions: [(short: Character, long: String, description: String)] = [
+        ("c", "pick", "Choose a host folder interactively"),
         ("r", "ro", "Mount read-only"),
         ("w", "rw", "Mount read-write (default)"),
         ("p", "persist", "Mount automatically on startup"),
         ("h", "help", "Show help"),
     ]
 
-    static let mountUsage: String = HostMount.allowsArbitraryPaths
-        ? usage("swipterm mount [options] [<host-dir> [<dir>]]", [
-            ("options", mountOptions.map { ("-\($0.short), --\($0.long)", $0.description) }),
-        ])
-        : "usage: swipterm mount\n"
+    static let mountCommandArguments: String = HostMount.allowsArbitraryPaths
+        ? "[options] [<host-dir> [<dir>]]"
+        : "[options] [<dir>]"
+
+    static let mountUsage: String = usage("swipterm mount \(mountCommandArguments)", [
+        ("options", mountOptions.map { ("-\($0.short), --\($0.long)", $0.description) }),
+    ])
 
     static let umountUsage = "usage: swipterm umount <dir>\n"
 
     func handleMount(_ invocation: HostCommandInvocation, arguments: ArraySlice<String>) async throws -> Int32 {
-        if !HostMount.allowsArbitraryPaths {
-            if let first = arguments.first {
-                if arguments.count == 1, first == "-h" || first == "--help" {
-                    try await invocation.standardOutput.write(Data(Self.mountUsage.utf8))
-                    return 0
-                }
-                try await invocation.standardError.write(Data(Self.mountUsage.utf8))
-                return 2
-            }
-            let output = await MainActor.run { listHostMounts() }
-            if !output.isEmpty {
-                try await invocation.standardOutput.write(Data(output.utf8))
-            }
-            return 0
-        }
-
+        var pick = false
         var readOnly = false
         var persist = false
         var help = false
@@ -49,6 +39,9 @@ nonisolated extension HostCommands {
                 }
                 if parsingOptions, argument.hasPrefix("--") {
                     switch argument {
+                    case "--pick", "--choose":
+                        pick = true
+                        hasFlags = true
                     case "--ro":
                         readOnly = true
                         hasFlags = true
@@ -68,6 +61,9 @@ nonisolated extension HostCommands {
                 if parsingOptions, argument.hasPrefix("-"), argument.count > 1 {
                     for flag in argument.dropFirst() {
                         switch flag {
+                        case "c":
+                            pick = true
+                            hasFlags = true
                         case "r":
                             readOnly = true
                             hasFlags = true
@@ -93,11 +89,7 @@ nonisolated extension HostCommands {
                 return 0
             }
 
-            if positional.isEmpty {
-                guard !hasFlags else {
-                    try await invocation.standardError.write(Data(Self.mountUsage.utf8))
-                    return 2
-                }
+            if positional.isEmpty, !hasFlags {
                 let output = await MainActor.run { listHostMounts() }
                 if !output.isEmpty {
                     try await invocation.standardOutput.write(Data(output.utf8))
@@ -105,7 +97,49 @@ nonisolated extension HostCommands {
                 return 0
             }
 
-            guard positional.count <= 2 else {
+            if !HostMount.allowsArbitraryPaths || pick {
+                guard positional.count <= 1 else {
+                    try await invocation.standardError.write(Data(Self.mountUsage.utf8))
+                    return 2
+                }
+                let explicitGuestPath: String?
+                if let rawGuest = positional.first {
+                    guard let normalized = HostMount.normalizedGuestPath(rawGuest, relativeTo: invocation.workingDirectory) else {
+                        throw HostMountError.invalidGuestPath(rawGuest)
+                    }
+                    explicitGuestPath = normalized
+                } else {
+                    explicitGuestPath = nil
+                }
+
+                guard let url = try await HostModalPresenter.presentDocumentPicker(.openFolder)?.first else {
+                    return 1
+                }
+                let (hostPath, displayName, bookmark) = try url.withSecurityScopedAccess {
+                    let bookmark = try url.bookmarkData(
+                        options: .minimalBookmark,
+                        includingResourceValuesForKeys: nil,
+                        relativeTo: nil
+                    )
+                    let name = (try? url.resourceValues(forKeys: [.localizedNameKey]).localizedName) ?? url.lastPathComponent
+                    return (url.path, name.isEmpty ? url.lastPathComponent : name, bookmark)
+                }
+                let guestPath = explicitGuestPath ?? HostMount.defaultGuestPath(forHostPath: hostPath, displayName: displayName)
+                let item = HostMount(
+                    hostPath: hostPath,
+                    guestPath: guestPath,
+                    isReadOnly: readOnly,
+                    displayName: HostMount.allowsArbitraryPaths ? nil : displayName,
+                    bookmark: bookmark
+                )
+                try await hostMounts.mount(item, persist: persist)
+                try await invocation.standardOutput.write(
+                    Data("Mounted \(item.displayHost) \(item.isReadOnly ? "read-only" : "read-write") at \(item.guestPath)\n".utf8)
+                )
+                return 0
+            }
+
+            guard !positional.isEmpty, positional.count <= 2 else {
                 try await invocation.standardError.write(Data(Self.mountUsage.utf8))
                 return 2
             }
@@ -215,10 +249,6 @@ nonisolated extension HostCommands {
 
     static func mountCompletionCandidates(for words: [String]) -> [(value: String, description: String)] {
         let current = words[words.count - 1]
-        if !HostMount.allowsArbitraryPaths {
-            guard current.hasPrefix("-") else { return [] }
-            return [("-h", "Show help"), ("--help", "Show help")].filter { $0.0.hasPrefix(current) }
-        }
         let prior = words.dropLast()
         if current.hasPrefix("-") {
             let includeShort = !current.hasPrefix("--")
@@ -236,7 +266,10 @@ nonisolated extension HostCommands {
             }
             return candidates.filter { $0.value.hasPrefix(current) }
         }
-        guard prior.filter({ !$0.hasPrefix("-") }).isEmpty else {
+        let usedPick = prior.contains("--pick") || prior.contains("--choose") || prior.contains { token in
+            token.hasPrefix("-") && !token.hasPrefix("--") && token.dropFirst().contains("c")
+        }
+        guard HostMount.allowsArbitraryPaths, !usedPick, prior.filter({ !$0.hasPrefix("-") }).isEmpty else {
             return []
         }
         return hostDirectoryCandidates(for: current)

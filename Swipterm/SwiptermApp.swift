@@ -44,7 +44,6 @@ struct SwiptermApp: App {
 private struct ContentView: View {
     let services: AppServices
 
-    @State private var sessionManager: TerminalSessionManager
     @State private var setupDraft = SetupDraft()
     @State private var showSettings = false
 
@@ -52,14 +51,10 @@ private struct ContentView: View {
         @Environment(\.locale) private var screenshotLocale
     #endif
 
-    init(services: AppServices) {
-        self.services = services
-        _sessionManager = State(initialValue: TerminalSessionManager(services: services))
-    }
-
     var body: some View {
         WithPerceptionTracking {
             let system = services.system
+            let sessionManager = services.sessionManager!
             let containers = services.containers
             let creation = containers.creations.first
             Group {

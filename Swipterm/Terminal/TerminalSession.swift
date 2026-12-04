@@ -34,7 +34,7 @@ final class TerminalSession: Identifiable {
 
     @PerceptionIgnored var onCleanExit: (() -> Void)?
 
-    @PerceptionIgnored let services: AppServices
+    @PerceptionIgnored unowned let services: AppServices
     @PerceptionIgnored private let session: InMemoryTerminalSession
     @PerceptionIgnored private let relay: TerminalRelay
     @PerceptionIgnored private let startedAt = ProcessInfo.processInfo.systemUptime
@@ -77,7 +77,13 @@ final class TerminalSession: Identifiable {
 
     var title: String {
         let trimmed = extras.title.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? shortcut?.name ?? services.containers.activeContainer?.metadata.name ?? "" : trimmed
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        if let name = shortcut?.name, !name.isEmpty {
+            return name
+        }
+        return services.containers.activeContainer?.metadata.name ?? ""
     }
 
     func beginStart() {

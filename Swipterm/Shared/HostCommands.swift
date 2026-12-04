@@ -7,9 +7,15 @@ import SwiptermKit
 nonisolated struct HostCommands: Sendable {
     let system: LinuxSystem
     let store: ContainerStore
+    let settings: AppSettings
+    let fonts: ImportedFontStore
+    let powerUsage: PowerUsageStore
+    let sessionManager: TerminalSessionManager?
     #if DEBUG || SIDELOAD || TESTFLIGHT
-        let settings: AppSettings
         let location: HostLocation
+    #endif
+    #if DEBUG || SIDELOAD
+        let jit: SwiptJIT
     #endif
     let hostMounts: HostMountStore
     let catalog: LinuxDistributionCatalogStore
@@ -23,7 +29,7 @@ nonisolated struct HostCommands: Sendable {
         }
     }
 
-    private static let helpFlags: [(value: String, description: String)] = [
+    static let helpFlags: [(value: String, description: String)] = [
         ("-h", "Show help"),
         ("--help", "Show help"),
     ]
@@ -43,21 +49,42 @@ nonisolated struct HostCommands: Sendable {
         ("nushell", "Nushell completion script"),
     ]
 
-    private static let mountCommandEntry: (name: String, arguments: String, description: String) = HostMount.allowsArbitraryPaths
-        ? ("mount", "[options] [<host-dir> [<dir>]]", "Mount a host directory")
-        : ("mount", "", "List mounted host directories")
+    private static let mountCommandEntry: (name: String, arguments: String, description: String) = (
+        "mount",
+        mountCommandArguments,
+        "Mount or list host directories"
+    )
 
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        private static let commands: [(name: String, arguments: String, description: String)] = [
-            ("open", "<url>", "Open a URL on the host"),
-            ("location", "[options]", "Read device location"),
-            ("caffeinate", "[\(caffeinateModes.map(\.value).joined(separator: "|"))]", "Manage background execution"),
+    private static var commands: [(name: String, arguments: String, description: String)] {
+        var list: [(name: String, arguments: String, description: String)] = [
+            ("open", "<url|file...>", "Open a URL or preview files on the host"),
+            ("share", "<file|url...>", "Share files or URLs on the host"),
+            ("save", "<file...>", "Save files to the host"),
+            ("pick", "[options] [<dest>]", "Import files or photos from the host"),
+        ]
+        #if DEBUG || SIDELOAD || TESTFLIGHT
+            list.append(("location", "[options]", "Read device location"))
+            list.append(("caffeinate", "[\(caffeinateModes.map(\.value).joined(separator: "|"))]", "Manage background execution"))
+        #endif
+        #if DEBUG || SIDELOAD
+            list.append(("jit", "[status|on|off|token <token>]", "Manage JIT compilation"))
+        #endif
+        list.append(contentsOf: [
             mountCommandEntry,
             ("umount", "<dir>", "Unmount a host directory"),
-            ("container", "<command>", "Manage other containers"),
+            ("port", "[<command>]", "Manage container port forwarding"),
+            ("container", "<command>", "Manage containers"),
+            ("power", "[options|reset]", "Show or reset power usage statistics"),
+            ("font", "[<command>]", "Manage terminal fonts"),
+            ("tab", "[<command>]", "Manage terminal tabs"),
+            ("reclaim", "", "Reclaim guest memory caches"),
+            ("restart", "", "Restart the active container"),
             ("completion", "<\(completionShells.map(\.value).joined(separator: "|"))>", "Generate shell completion script"),
-        ]
+        ])
+        return list
+    }
 
+    #if DEBUG || SIDELOAD || TESTFLIGHT
         private static let accuracyLevels: [(value: String, description: String)] = [
             ("reduced", "Reduced (~5 km, lowest power)"),
             ("3km", "Three kilometers"),
@@ -73,14 +100,6 @@ nonisolated struct HostCommands: Sendable {
             ("a", "accuracy", "<level>", "Desired location accuracy"),
             ("j", "json", nil, "Format output as JSON lines"),
             ("h", "help", nil, "Show help"),
-        ]
-    #else
-        private static let commands: [(name: String, arguments: String, description: String)] = [
-            ("open", "<url>", "Open a URL on the host"),
-            mountCommandEntry,
-            ("umount", "<dir>", "Unmount a host directory"),
-            ("container", "<command>", "Manage other containers"),
-            ("completion", "<\(completionShells.map(\.value).joined(separator: "|"))>", "Generate shell completion script"),
         ]
     #endif
 
@@ -198,9 +217,10 @@ nonisolated struct HostCommands: Sendable {
         return text
     }
 
-    private static func commandUsage(_ name: String, invokedAs commandName: String? = nil) -> String {
+    static func commandUsage(_ name: String, invokedAs commandName: String? = nil) -> String {
         let command = commands.first { $0.name == name }!
-        return "usage: \(commandName ?? "swipterm \(name)") \(command.arguments)\n"
+        let prefix = commandName ?? "swipterm \(name)"
+        return command.arguments.isEmpty ? "usage: \(prefix)\n" : "usage: \(prefix) \(command.arguments)\n"
     }
 
     #if DEBUG || SIDELOAD || TESTFLIGHT
@@ -294,48 +314,65 @@ nonisolated struct HostCommands: Sendable {
                 try await invocation.standardOutput.write(Data(Self.swiptermUsage.utf8))
                 return 0
             }
-            switch topic {
-            case "open":
-                try await invocation.standardOutput.write(Data(Self.commandUsage("open").utf8))
-                return 0
-            #if DEBUG || SIDELOAD || TESTFLIGHT
-                case "location":
-                    try await invocation.standardOutput.write(Data(Self.locationUsage.utf8))
-                    return 0
-                case "caffeinate":
-                    try await invocation.standardOutput.write(Data(Self.caffeinateUsage.utf8))
-                    return 0
-            #endif
-            case "mount":
-                try await invocation.standardOutput.write(Data(Self.mountUsage.utf8))
-                return 0
-            case "umount", "unmount":
-                try await invocation.standardOutput.write(Data(Self.umountUsage.utf8))
-                return 0
-            case "container":
-                try await invocation.standardOutput.write(Data(Self.containerUsage.utf8))
-                return 0
-            case "completion":
-                try await invocation.standardOutput.write(Data(Self.completionUsage.utf8))
-                return 0
-            default:
+            let helpText: String? = switch topic {
+            case "open": Self.commandUsage("open")
+            case "share": Self.commandUsage("share")
+            case "save": Self.commandUsage("save")
+            case "pick": Self.pickUsage
+            case "mount": Self.mountUsage
+            case "umount", "unmount": Self.umountUsage
+            case "port": Self.portUsage
+            case "container": Self.containerUsage
+            case "power": Self.powerUsageText
+            case "font": Self.fontUsage
+            case "tab": Self.tabUsage
+            case "reclaim": Self.commandUsage("reclaim")
+            case "restart": Self.commandUsage("restart")
+            case "completion": Self.completionUsage
+            default: Self.conditionalHelpText(for: topic)
+            }
+            guard let helpText else {
                 try await invocation.standardError.write(Data("swipterm: unknown command: \(topic)\n".utf8))
                 return 2
             }
+            try await invocation.standardOutput.write(Data(helpText.utf8))
+            return 0
         case "open":
             return try await handleOpen(invocation, arguments: rest, commandName: "swipterm open", strictHelp: true)
+        case "share":
+            return try await handleShare(invocation, arguments: rest)
+        case "save":
+            return try await handleSave(invocation, arguments: rest)
+        case "pick":
+            return try await handlePick(invocation, arguments: rest)
         #if DEBUG || SIDELOAD || TESTFLIGHT
             case "location":
                 return try await handleLocation(invocation, arguments: rest)
             case "caffeinate":
                 return try await handleCaffeinate(invocation, arguments: rest)
         #endif
+        #if DEBUG || SIDELOAD
+            case "jit":
+                return try await handleJIT(invocation, arguments: rest)
+        #endif
         case "mount":
             return try await handleMount(invocation, arguments: rest)
         case "umount", "unmount":
             return try await handleUnmount(invocation, arguments: rest)
+        case "port":
+            return try await handlePort(invocation, arguments: rest)
         case "container":
             return try await handleContainer(invocation, arguments: rest)
+        case "power":
+            return try await handlePower(invocation, arguments: rest)
+        case "font":
+            return try await handleFont(invocation, arguments: rest)
+        case "tab":
+            return try await handleTab(invocation, arguments: rest)
+        case "reclaim":
+            return try await handleReclaim(invocation, arguments: rest)
+        case "restart":
+            return try await handleRestart(invocation, arguments: rest)
         case "completion":
             return try await Self.handleCompletion(invocation, arguments: rest)
         case "__complete":
@@ -346,41 +383,21 @@ nonisolated struct HostCommands: Sendable {
         }
     }
 
-    private func handleOpen(
-        _ invocation: HostCommandInvocation,
-        arguments: ArraySlice<String>,
-        commandName: String,
-        strictHelp: Bool
-    ) async throws -> Int32 {
-        var target: String?
-        var parsingOptions = true
-        for argument in arguments {
-            if parsingOptions, argument == "--" {
-                parsingOptions = false
-                continue
+    private static func conditionalHelpText(for topic: String) -> String? {
+        #if DEBUG || SIDELOAD || TESTFLIGHT
+            if topic == "location" {
+                return locationUsage
             }
-            if parsingOptions, strictHelp, argument == "-h" || argument == "--help" {
-                try await invocation.standardOutput.write(Data(Self.commandUsage("open", invokedAs: commandName).utf8))
-                return 0
+            if topic == "caffeinate" {
+                return caffeinateUsage
             }
-            if parsingOptions, argument.hasPrefix("-") {
-                continue
+        #endif
+        #if DEBUG || SIDELOAD
+            if topic == "jit" {
+                return jitUsage
             }
-            target = argument
-            break
-        }
-        guard let target else {
-            try await invocation.standardError.write(Data(Self.commandUsage("open", invokedAs: commandName).utf8))
-            return 2
-        }
-        guard let url = URL(string: target), let scheme = url.scheme, !scheme.isEmpty else {
-            try await invocation.standardError.write(Data("\(commandName): invalid URL: \(target)\n".utf8))
-            return 1
-        }
-        await MainActor.run {
-            system.pendingOpenURL = url
-        }
-        return 0
+        #endif
+        return nil
     }
 
     #if DEBUG || SIDELOAD || TESTFLIGHT
@@ -467,12 +484,40 @@ nonisolated struct HostCommands: Sendable {
             }
         }
         let words = index < arguments.endIndex ? Array(arguments[index...]) : [""]
-        let (containers, mounts): ([String], [(guestPath: String, hostLabel: String)]) = await MainActor.run {
-            let names = store.containers.filter { $0.id != store.activeContainerID }.map(\.metadata.name)
-            let activeMounts = hostMounts.entries.map { ($0.mount.guestPath, $0.mount.displayHost) }
-            return (names, activeMounts)
+        if words.first == "font" {
+            await fonts.bootstrap()
         }
-        let items = Self.completionCandidates(for: words, containers: containers, mounts: mounts)
+        let needsSystemFonts = words.count >= 2 && words[0] == "font" && words[1] == "use"
+        let state = await MainActor.run {
+            let otherContainers = store.containers.filter { $0.id != store.activeContainerID }.map(\.metadata.name)
+            let allContainers = store.containers.map { ($0.metadata.name, $0.id) }
+            let activeMounts = hostMounts.entries.map { ($0.mount.guestPath, $0.mount.displayHost) }
+            var unforwardedPorts: [(String, String)] = []
+            var forwardedPorts: [(String, String)] = []
+            for port in system.network.ports {
+                let spec = port.id.transportProtocol == .tcp ? String(port.id.number) : "\(port.id.number)/udp"
+                let proc = port.processes.compactMap(\.name).first ?? port.id.transportProtocol.rawValue.uppercased()
+                if port.isForwarded, port.failure == nil {
+                    forwardedPorts.append((spec, proc))
+                } else {
+                    unforwardedPorts.append((spec, proc))
+                }
+            }
+            let importedFonts = fonts.fonts.map(\.familyName)
+            let allMonospace = needsSystemFonts ? Self.monospaceFontFamilies() : []
+            let tabs = sessionManager?.sessions.map { (String($0.number), $0.title) } ?? []
+            return CompletionState(
+                otherContainers: otherContainers,
+                allContainers: allContainers,
+                mounts: activeMounts,
+                unforwardedPorts: unforwardedPorts,
+                forwardedPorts: forwardedPorts,
+                importedFonts: importedFonts,
+                allMonospaceFonts: allMonospace,
+                tabs: tabs
+            )
+        }
+        let items = Self.completionCandidates(for: words, state: state)
         guard !items.isEmpty else {
             return 0
         }
@@ -490,8 +535,7 @@ nonisolated struct HostCommands: Sendable {
 
     private static func completionCandidates(
         for words: [String],
-        containers: [String],
-        mounts: [(guestPath: String, hostLabel: String)]
+        state: CompletionState
     ) -> [(value: String, description: String)] {
         let subcommands = commands.map { (value: $0.name, description: $0.description) }
         let first = words[0]
@@ -521,18 +565,54 @@ nonisolated struct HostCommands: Sendable {
             guard words.count == 2 else { return [] }
             return completionShells.filter { $0.value.hasPrefix(current) }
 
-        case "open":
+        case "open", "share", "save", "reclaim", "restart":
             guard current.hasPrefix("-") else { return [] }
             return helpFlags.filter { $0.value.hasPrefix(current) }
 
+        case "pick":
+            return pickCompletionCandidates(for: Array(words.dropFirst()))
+
         case "container":
-            return containerCompletionCandidates(for: Array(words.dropFirst()), containers: containers)
+            return containerCompletionCandidates(
+                for: Array(words.dropFirst()),
+                otherContainers: state.otherContainers,
+                allContainers: state.allContainers
+            )
 
         case "mount":
             return mountCompletionCandidates(for: Array(words.dropFirst()))
 
         case "umount", "unmount":
-            return unmountCompletionCandidates(for: Array(words.dropFirst()), mounts: mounts)
+            return unmountCompletionCandidates(for: Array(words.dropFirst()), mounts: state.mounts)
+
+        case "port":
+            return portCompletionCandidates(
+                for: Array(words.dropFirst()),
+                unforwarded: state.unforwardedPorts,
+                forwarded: state.forwardedPorts
+            )
+
+        case "power":
+            return powerCompletionCandidates(for: Array(words.dropFirst()))
+
+        case "font":
+            return fontCompletionCandidates(
+                for: Array(words.dropFirst()),
+                imported: state.importedFonts,
+                allMonospace: state.allMonospaceFonts
+            )
+
+        case "tab":
+            return tabCompletionCandidates(for: Array(words.dropFirst()), tabs: state.tabs)
+
+        #if DEBUG || SIDELOAD
+            case "jit":
+                if current.hasPrefix("-") {
+                    return helpFlags.filter { $0.value.hasPrefix(current) }
+                }
+                guard words.count == 2 else { return [] }
+                return jitModes.filter { $0.value.hasPrefix(current) }
+        #endif
 
         #if DEBUG || SIDELOAD || TESTFLIGHT
             case "caffeinate":
@@ -798,23 +878,21 @@ nonisolated struct HostCommands: Sendable {
                     timestamp: location.timestamp.ISO8601Format()
                 )
                 let encoder = JSONEncoder()
-                encoder.outputFormatting = [.withoutEscapingSlashes]
                 var encoded = try encoder.encode(payload)
                 encoded.append(0x0A)
                 line = encoded
             } else {
-                var text = String(
-                    format: "%.6f,%.6f ±%.1fm",
-                    locale: Locale(identifier: "en_US_POSIX"),
-                    location.coordinate.latitude,
-                    location.coordinate.longitude,
-                    location.horizontalAccuracy
-                )
+                var parts = [
+                    String(format: "%.6f,%.6f", location.coordinate.latitude, location.coordinate.longitude),
+                    String(format: "±%.1fm", location.horizontalAccuracy),
+                ]
                 if location.verticalAccuracy >= 0 {
-                    text += String(format: " alt %.1fm", locale: Locale(identifier: "en_US_POSIX"), location.altitude)
+                    parts.append(String(format: "alt %.1fm", location.altitude))
                 }
-                text += "\n"
-                line = Data(text.utf8)
+                if accuracyAuthorization != .fullAccuracy {
+                    parts.append("(reduced)")
+                }
+                line = Data((parts.joined(separator: " ") + "\n").utf8)
             }
             try await output.write(line)
         }

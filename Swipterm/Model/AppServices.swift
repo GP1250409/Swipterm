@@ -13,6 +13,7 @@ final class AppServices {
     let portForwarding: PortForwardingStore
     let hostMounts: HostMountStore
     let system: LinuxSystem
+    private(set) var sessionManager: TerminalSessionManager!
     #if DEBUG || SIDELOAD
         let jit: SwiptJIT
     #endif
@@ -33,10 +34,25 @@ final class AppServices {
         #if DEBUG || SIDELOAD
             jit = SwiptJIT(store: preferences)
         #endif
-        #if DEBUG || SIDELOAD || TESTFLIGHT
+        #if DEBUG || SIDELOAD
             system = LinuxSystem(
                 store: containers,
                 settings: settings,
+                fonts: fonts,
+                location: location,
+                jit: jit,
+                hostMounts: hostMounts,
+                clipboard: clipboard,
+                pasteStaging: pasteStaging,
+                catalog: catalog,
+                powerUsage: powerUsage,
+                portForwarding: portForwarding
+            )
+        #elseif TESTFLIGHT
+            system = LinuxSystem(
+                store: containers,
+                settings: settings,
+                fonts: fonts,
                 location: location,
                 hostMounts: hostMounts,
                 clipboard: clipboard,
@@ -48,6 +64,8 @@ final class AppServices {
         #else
             system = LinuxSystem(
                 store: containers,
+                settings: settings,
+                fonts: fonts,
                 hostMounts: hostMounts,
                 clipboard: clipboard,
                 pasteStaging: pasteStaging,
@@ -56,5 +74,8 @@ final class AppServices {
                 portForwarding: portForwarding
             )
         #endif
+        let sessionManager = TerminalSessionManager(services: self)
+        self.sessionManager = sessionManager
+        system.sessionManager = sessionManager
     }
 }

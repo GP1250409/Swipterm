@@ -47,6 +47,7 @@ final class LinuxSystem {
     var onWillShutdown: (() -> Void)?
     let network: NetworkMonitor
     let portForwarding: PortForwardingStore
+    @PerceptionIgnored weak var sessionManager: TerminalSessionManager?
 
     private var runtime: LinuxRuntime? {
         didSet {
@@ -76,9 +77,13 @@ final class LinuxSystem {
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     @PerceptionIgnored private let store: ContainerStore
+    @PerceptionIgnored private let settings: AppSettings
+    @PerceptionIgnored private let fonts: ImportedFontStore
     #if DEBUG || SIDELOAD || TESTFLIGHT
-        @PerceptionIgnored private let settings: AppSettings
         @PerceptionIgnored private let location: HostLocation
+    #endif
+    #if DEBUG || SIDELOAD
+        @PerceptionIgnored private let jit: SwiptJIT
     #endif
     @PerceptionIgnored private let hostMounts: HostMountStore
     @PerceptionIgnored private let clipboard: HostClipboard
@@ -86,10 +91,44 @@ final class LinuxSystem {
     @PerceptionIgnored private let catalog: LinuxDistributionCatalogStore
     @PerceptionIgnored private let powerUsage: PowerUsageStore
 
-    #if DEBUG || SIDELOAD || TESTFLIGHT
+    #if DEBUG || SIDELOAD
         init(
             store: ContainerStore,
             settings: AppSettings,
+            fonts: ImportedFontStore,
+            location: HostLocation,
+            jit: SwiptJIT,
+            hostMounts: HostMountStore,
+            clipboard: HostClipboard,
+            pasteStaging: HostPasteStaging,
+            catalog: LinuxDistributionCatalogStore,
+            powerUsage: PowerUsageStore,
+            portForwarding: PortForwardingStore
+        ) {
+            self.store = store
+            self.portForwarding = portForwarding
+            network = NetworkMonitor(store: portForwarding)
+            self.settings = settings
+            self.fonts = fonts
+            self.location = location
+            self.jit = jit
+            self.hostMounts = hostMounts
+            self.clipboard = clipboard
+            self.pasteStaging = pasteStaging
+            self.catalog = catalog
+            self.powerUsage = powerUsage
+            #if SWIPTERM_STORE_SCREENSHOTS && targetEnvironment(simulator)
+                state = StoreScreenshot.current == .setup ? .setup : .running
+            #else
+                isInBackground = UIApplication.shared.applicationState == .background
+                observeApplicationLifecycle()
+            #endif
+        }
+    #elseif TESTFLIGHT
+        init(
+            store: ContainerStore,
+            settings: AppSettings,
+            fonts: ImportedFontStore,
             location: HostLocation,
             hostMounts: HostMountStore,
             clipboard: HostClipboard,
@@ -102,6 +141,7 @@ final class LinuxSystem {
             self.portForwarding = portForwarding
             network = NetworkMonitor(store: portForwarding)
             self.settings = settings
+            self.fonts = fonts
             self.location = location
             self.hostMounts = hostMounts
             self.clipboard = clipboard
@@ -118,6 +158,8 @@ final class LinuxSystem {
     #else
         init(
             store: ContainerStore,
+            settings: AppSettings,
+            fonts: ImportedFontStore,
             hostMounts: HostMountStore,
             clipboard: HostClipboard,
             pasteStaging: HostPasteStaging,
@@ -128,6 +170,8 @@ final class LinuxSystem {
             self.store = store
             self.portForwarding = portForwarding
             network = NetworkMonitor(store: portForwarding)
+            self.settings = settings
+            self.fonts = fonts
             self.hostMounts = hostMounts
             self.clipboard = clipboard
             self.pasteStaging = pasteStaging
@@ -141,6 +185,10 @@ final class LinuxSystem {
             #endif
         }
     #endif
+
+    func reclaimMemory() {
+        runtime?.reclaimMemory()
+    }
 
     var guestFileSystem: LinuxFileSystem? {
         runtime?.fileSystem
@@ -533,11 +581,27 @@ final class LinuxSystem {
         #if DEBUG || SIDELOAD
             UnsandboxedPlatform.removeMemoryLimit()
         #endif
-        #if DEBUG || SIDELOAD || TESTFLIGHT
+        #if DEBUG || SIDELOAD
             let commands = HostCommands(
                 system: self,
                 store: store,
                 settings: settings,
+                fonts: fonts,
+                powerUsage: powerUsage,
+                sessionManager: sessionManager,
+                location: location,
+                jit: jit,
+                hostMounts: hostMounts,
+                catalog: catalog
+            )
+        #elseif TESTFLIGHT
+            let commands = HostCommands(
+                system: self,
+                store: store,
+                settings: settings,
+                fonts: fonts,
+                powerUsage: powerUsage,
+                sessionManager: sessionManager,
                 location: location,
                 hostMounts: hostMounts,
                 catalog: catalog
@@ -546,6 +610,10 @@ final class LinuxSystem {
             let commands = HostCommands(
                 system: self,
                 store: store,
+                settings: settings,
+                fonts: fonts,
+                powerUsage: powerUsage,
+                sessionManager: sessionManager,
                 hostMounts: hostMounts,
                 catalog: catalog
             )

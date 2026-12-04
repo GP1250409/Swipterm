@@ -14,7 +14,7 @@ final class TerminalSessionManager {
 
     private(set) var activeSession: TerminalSession?
 
-    let services: AppServices
+    unowned let services: AppServices
 
     init(services: AppServices) {
         self.services = services

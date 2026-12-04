@@ -1,0 +1,951 @@
+import Darwin
+import Foundation
+import ObjectiveC
+import PhotosUI
+import QuickLook
+import SwiptermKit
+import UIKit
+import UniformTypeIdentifiers
+
+nonisolated enum ShareItem: Sendable {
+    case file(URL)
+    case url(URL)
+}
+
+nonisolated enum DocumentPickerMode: Sendable {
+    case export([URL])
+    case openFiles(allowsMultiple: Bool)
+    case openFolder
+}
+
+nonisolated struct PickedPhotoProvider: @unchecked Sendable {
+    let provider: NSItemProvider
+}
+
+@MainActor
+enum HostModalPresenter {
+    private static var associatedCoordinatorKey: UInt8 = 0
+
+    static func topViewController() throws -> UIViewController {
+        guard UIApplication.shared.applicationState != .background else {
+            throw HostCommands.Failure(message: "Swipterm is in the background")
+        }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first
+        guard var controller = window?.rootViewController else {
+            throw HostCommands.Failure(message: "no active window")
+        }
+        while let presented = controller.presentedViewController, !presented.isBeingDismissed {
+            controller = presented
+        }
+        return controller
+    }
+
+    static func share(_ items: [ShareItem]) async throws {
+        let presenter = try topViewController()
+        presenter.view.endEditing(true)
+        let activityItems: [Any] = items.map { item in
+            switch item {
+            case let .file(url), let .url(url):
+                url
+            }
+        }
+        let activity = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        let state = ModalContinuation<(any Error)?>()
+        activity.completionWithItemsHandler = { _, _, _, error in
+            MainActor.assumeIsolated {
+                state.finish(error)
+            }
+        }
+        let dismissal = DismissalCoordinator {
+            state.finish(nil)
+        }
+        objc_setAssociatedObject(activity, &associatedCoordinatorKey, dismissal, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        activity.presentationController?.delegate = dismissal
+        let error = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                state.attach(continuation)
+                presenter.present(activity, animated: true)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                activity.presentingViewController?.dismiss(animated: true)
+                state.finish(CancellationError())
+            }
+        }
+        if let error {
+            throw error
+        }
+    }
+
+    static func presentDocumentPicker(_ mode: DocumentPickerMode) async throws -> [URL]? {
+        let presenter = try topViewController()
+        presenter.view.endEditing(true)
+        let picker: UIDocumentPickerViewController
+        switch mode {
+        case let .export(urls):
+            picker = UIDocumentPickerViewController(forExporting: urls, asCopy: true)
+        case let .openFiles(allowsMultiple):
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item])
+            picker.allowsMultipleSelection = allowsMultiple
+        case .openFolder:
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
+        }
+        let state = ModalContinuation<Result<[URL]?, any Error>>()
+        let coordinator = DocumentPickerCoordinator { urls in
+            state.finish(.success(urls))
+        }
+        objc_setAssociatedObject(picker, &associatedCoordinatorKey, coordinator, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        picker.delegate = coordinator
+        picker.presentationController?.delegate = coordinator
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                state.attach(continuation)
+                presenter.present(picker, animated: true)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                picker.presentingViewController?.dismiss(animated: true)
+                state.finish(.failure(CancellationError()))
+            }
+        }
+        return try result.get()
+    }
+
+    static func presentPhotoPicker(allowsMultipleSelection: Bool) async throws -> [PickedPhotoProvider]? {
+        let presenter = try topViewController()
+        presenter.view.endEditing(true)
+        var configuration = PHPickerConfiguration()
+        configuration.selectionLimit = allowsMultipleSelection ? 0 : 1
+        configuration.filter = .any(of: [.images, .videos])
+        let picker = PHPickerViewController(configuration: configuration)
+        let state = ModalContinuation<Result<[PickedPhotoProvider]?, any Error>>()
+        let coordinator = PhotoPickerCoordinator { providers in
+            state.finish(.success(providers))
+        }
+        objc_setAssociatedObject(picker, &associatedCoordinatorKey, coordinator, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        picker.delegate = coordinator
+        picker.presentationController?.delegate = coordinator
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                state.attach(continuation)
+                presenter.present(picker, animated: true)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                picker.presentingViewController?.dismiss(animated: true)
+                state.finish(.failure(CancellationError()))
+            }
+        }
+        return try result.get()
+    }
+
+    static func presentPreview(urls: [URL], cleanupDirectory: URL) throws {
+        let presenter = try topViewController()
+        presenter.view.endEditing(true)
+        let controller = QLPreviewController()
+        let coordinator = PreviewCoordinator(urls: urls, cleanupDirectory: cleanupDirectory)
+        objc_setAssociatedObject(controller, &associatedCoordinatorKey, coordinator, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        controller.dataSource = coordinator
+        controller.delegate = coordinator
+        controller.presentationController?.delegate = coordinator
+        presenter.present(controller, animated: true)
+    }
+}
+
+@MainActor
+private final class ModalContinuation<Value: Sendable> {
+    private var continuation: CheckedContinuation<Value, Never>?
+    private var resolved: Value?
+    private var completed = false
+
+    func attach(_ continuation: CheckedContinuation<Value, Never>) {
+        if completed {
+            let value = resolved!
+            resolved = nil
+            continuation.resume(returning: value)
+        } else {
+            self.continuation = continuation
+        }
+    }
+
+    func finish(_ value: Value) {
+        guard !completed else { return }
+        completed = true
+        if let continuation {
+            self.continuation = nil
+            continuation.resume(returning: value)
+        } else {
+            resolved = value
+        }
+    }
+}
+
+@MainActor
+private final class DismissalCoordinator: NSObject, UIAdaptivePresentationControllerDelegate {
+    private var onDismiss: (() -> Void)?
+
+    init(onDismiss: @escaping () -> Void) {
+        self.onDismiss = onDismiss
+    }
+
+    func presentationControllerDidDismiss(_: UIPresentationController) {
+        onDismiss?()
+        onDismiss = nil
+    }
+}
+
+@MainActor
+private final class DocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+    private var completion: (([URL]?) -> Void)?
+
+    init(completion: @escaping ([URL]?) -> Void) {
+        self.completion = completion
+    }
+
+    private func finish(_ urls: [URL]?) {
+        completion?(urls)
+        completion = nil
+    }
+
+    func documentPicker(_: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        finish(urls)
+    }
+
+    func documentPickerWasCancelled(_: UIDocumentPickerViewController) {
+        finish(nil)
+    }
+
+    func presentationControllerDidDismiss(_: UIPresentationController) {
+        finish(nil)
+    }
+}
+
+@MainActor
+private final class PhotoPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    private var completion: (([PickedPhotoProvider]?) -> Void)?
+
+    init(completion: @escaping ([PickedPhotoProvider]?) -> Void) {
+        self.completion = completion
+    }
+
+    private func finish(_ providers: [PickedPhotoProvider]?) {
+        completion?(providers)
+        completion = nil
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        let providers = results.isEmpty ? nil : results.map { PickedPhotoProvider(provider: $0.itemProvider) }
+        picker.dismiss(animated: true) { [weak self] in
+            self?.finish(providers)
+        }
+    }
+
+    func presentationControllerDidDismiss(_: UIPresentationController) {
+        finish(nil)
+    }
+}
+
+@MainActor
+private final class PreviewCoordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    private let urls: [URL]
+    private var cleanupDirectory: URL?
+
+    init(urls: [URL], cleanupDirectory: URL) {
+        self.urls = urls
+        self.cleanupDirectory = cleanupDirectory
+    }
+
+    private func cleanup() {
+        guard let directory = cleanupDirectory else { return }
+        cleanupDirectory = nil
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    deinit {
+        if let directory = cleanupDirectory {
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    func numberOfPreviewItems(in _: QLPreviewController) -> Int {
+        urls.count
+    }
+
+    func previewController(_: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
+        urls[index] as NSURL
+    }
+
+    func previewControllerDidDismiss(_: QLPreviewController) {
+        cleanup()
+    }
+
+    func presentationControllerDidDismiss(_: UIPresentationController) {
+        cleanup()
+    }
+}
+
+nonisolated extension HostCommands {
+    private static let linuxNativeImageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "svg",
+    ]
+
+    static let pickOptions: [(short: Character, long: String, description: String)] = [
+        ("p", "photo", "Pick photos or videos instead of files"),
+        ("f", "force", "Overwrite existing destination files"),
+        ("h", "help", "Show help"),
+    ]
+
+    static let pickUsage = usage("swipterm pick [options] [<dest>]", [
+        ("options", pickOptions.map { ("-\($0.short), --\($0.long)", $0.description) }),
+    ])
+
+    static func resolveGuestPath(_ raw: String, workingDirectory: String, home: String?) -> String {
+        let expanded: String
+        if let home, raw == "~" {
+            expanded = home
+        } else if let home, raw.hasPrefix("~/") {
+            expanded = home + "/" + raw.dropFirst(2)
+        } else {
+            expanded = raw
+        }
+        return URL(
+            fileURLWithPath: expanded,
+            isDirectory: false,
+            relativeTo: URL(fileURLWithPath: workingDirectory, isDirectory: true)
+        ).standardizedFileURL.path
+    }
+
+    private static func makeStagingDirectory(prefix: String) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(prefix, isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    private func mappedHostURL(forGuestPath guestPath: String, requireWritable: Bool) async -> URL? {
+        let mounts: [HostMount] = await MainActor.run { hostMounts.activeMounts }
+        if !requireWritable, guestPath.hasPrefix(HostPasteStaging.guestDirectory + "/") {
+            let suffix = String(guestPath.dropFirst(HostPasteStaging.guestDirectory.count + 1))
+            return HostPasteStaging.hostDirectory.appendingPathComponent(suffix)
+        }
+        let matching = mounts
+            .filter { !requireWritable || !$0.isReadOnly }
+            .filter { guestPath == $0.guestPath || guestPath.hasPrefix($0.guestPath + "/") }
+            .max { $0.guestPath.count < $1.guestPath.count }
+        guard let mount = matching else { return nil }
+        let root = URL(fileURLWithPath: mount.hostPath, isDirectory: true).standardizedFileURL
+        if guestPath == mount.guestPath {
+            return root
+        }
+        let suffix = String(guestPath.dropFirst(mount.guestPath.count + 1))
+        let candidate = root.appendingPathComponent(suffix).standardizedFileURL
+        let rootPrefix = root.path == "/" ? "/" : root.path + "/"
+        guard candidate.path == root.path || candidate.path.hasPrefix(rootPrefix) else {
+            return nil
+        }
+        return candidate
+    }
+
+    func stageGuestFile(
+        _ rawPath: String,
+        invocation: HostCommandInvocation,
+        in batchDirectory: URL,
+        index: Int
+    ) async throws -> URL {
+        let guestPath = Self.resolveGuestPath(
+            rawPath,
+            workingDirectory: invocation.workingDirectory,
+            home: invocation.environment["HOME"]
+        )
+        let fileName = (guestPath as NSString).lastPathComponent
+        guard !fileName.isEmpty, fileName != "/" else {
+            throw Failure(message: "\(rawPath): Is a directory")
+        }
+        let slotDirectory = batchDirectory.appendingPathComponent(String(index), isDirectory: true)
+        try FileManager.default.createDirectory(at: slotDirectory, withIntermediateDirectories: true)
+        let destination = slotDirectory.appendingPathComponent(fileName)
+
+        if let hostURL = await mappedHostURL(forGuestPath: guestPath, requireWritable: false),
+           FileManager.default.fileExists(atPath: hostURL.path)
+        {
+            let values = try hostURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+            if values.isDirectory == true {
+                throw Failure(message: "\(rawPath): Is a directory")
+            }
+            if clonefile(hostURL.path, destination.path, 0) != 0 {
+                try FileManager.default.copyItem(at: hostURL, to: destination)
+            }
+            return destination
+        }
+
+        guard let fileSystem = await MainActor.run(body: { system.guestFileSystem }) else {
+            throw ContainerError.noMachine
+        }
+        let type: LinuxFileType
+        do {
+            type = try await fileSystem.stat(guestPath)
+        } catch {
+            throw Failure(message: "\(rawPath): \(error.localizedDescription)")
+        }
+        if type == .directory {
+            throw Failure(message: "\(rawPath): Is a directory")
+        }
+        guard type == .regular || type == .symbolicLink else {
+            throw Failure(message: "\(rawPath): Not a regular file")
+        }
+        let data: Data
+        do {
+            data = try await fileSystem.contents(of: guestPath)
+        } catch {
+            throw Failure(message: "\(rawPath): \(error.localizedDescription)")
+        }
+        try data.write(to: destination, options: .atomic)
+        return destination
+    }
+
+    func handleOpen(
+        _ invocation: HostCommandInvocation,
+        arguments: ArraySlice<String>,
+        commandName: String,
+        strictHelp: Bool
+    ) async throws -> Int32 {
+        var targets: [String] = []
+        var parsingOptions = true
+        for argument in arguments {
+            if parsingOptions, argument == "--" {
+                parsingOptions = false
+                continue
+            }
+            if parsingOptions, strictHelp, argument == "-h" || argument == "--help" {
+                try await invocation.standardOutput.write(Data(Self.commandUsage("open", invokedAs: commandName).utf8))
+                return 0
+            }
+            if parsingOptions, argument.hasPrefix("-") {
+                if strictHelp {
+                    try await invocation.standardError.write(
+                        Data("\(commandName): unknown option: \(argument)\n\(Self.commandUsage("open", invokedAs: commandName))".utf8)
+                    )
+                    return 2
+                }
+                continue
+            }
+            targets.append(argument)
+        }
+        guard !targets.isEmpty else {
+            try await invocation.standardError.write(Data(Self.commandUsage("open", invokedAs: commandName).utf8))
+            return 2
+        }
+
+        if targets.count == 1,
+           let url = URL(string: targets[0]),
+           let scheme = url.scheme,
+           !scheme.isEmpty,
+           scheme.lowercased() != "file"
+        {
+            await MainActor.run {
+                system.pendingOpenURL = url
+            }
+            return 0
+        }
+
+        let batchDirectory = try Self.makeStagingDirectory(prefix: "SwiptermPreview")
+        do {
+            var stagedURLs: [URL] = []
+            for (index, target) in targets.enumerated() {
+                let path: String = if let url = URL(string: target), url.isFileURL {
+                    url.path
+                } else {
+                    target
+                }
+                try await stagedURLs.append(stageGuestFile(path, invocation: invocation, in: batchDirectory, index: index))
+            }
+            try await MainActor.run {
+                try HostModalPresenter.presentPreview(urls: stagedURLs, cleanupDirectory: batchDirectory)
+            }
+            return 0
+        } catch is CancellationError {
+            try? FileManager.default.removeItem(at: batchDirectory)
+            return 1
+        } catch {
+            try? FileManager.default.removeItem(at: batchDirectory)
+            let message = (error as? Failure)?.message ?? error.localizedDescription
+            try await invocation.standardError.write(Data("\(commandName): \(message)\n".utf8))
+            return (error as? Failure)?.status ?? 1
+        }
+    }
+
+    func handleShare(_ invocation: HostCommandInvocation, arguments: ArraySlice<String>) async throws -> Int32 {
+        let usageText = Self.commandUsage("share")
+        var targets: [String] = []
+        var parsingOptions = true
+        for argument in arguments {
+            if parsingOptions, argument == "--" {
+                parsingOptions = false
+                continue
+            }
+            if parsingOptions, argument == "-h" || argument == "--help" {
+                try await invocation.standardOutput.write(Data(usageText.utf8))
+                return 0
+            }
+            if parsingOptions, argument.hasPrefix("-"), argument.count > 1 {
+                try await invocation.standardError.write(Data("swipterm share: unknown option: \(argument)\n\(usageText)".utf8))
+                return 2
+            }
+            targets.append(argument)
+        }
+        guard !targets.isEmpty else {
+            try await invocation.standardError.write(Data(usageText.utf8))
+            return 2
+        }
+
+        let batchDirectory = try Self.makeStagingDirectory(prefix: "SwiptermShare")
+        defer {
+            try? FileManager.default.removeItem(at: batchDirectory)
+        }
+        do {
+            var items: [ShareItem] = []
+            for (index, target) in targets.enumerated() {
+                if let url = URL(string: target),
+                   let scheme = url.scheme,
+                   !scheme.isEmpty,
+                   scheme.lowercased() != "file"
+                {
+                    let guestPath = Self.resolveGuestPath(
+                        target,
+                        workingDirectory: invocation.workingDirectory,
+                        home: invocation.environment["HOME"]
+                    )
+                    let existsInGuest: Bool = if let fileSystem = await MainActor.run(body: { system.guestFileSystem }) {
+                        (try? await fileSystem.stat(guestPath)) != nil
+                    } else {
+                        false
+                    }
+                    if !existsInGuest {
+                        items.append(.url(url))
+                        continue
+                    }
+                }
+                let path = if let url = URL(string: target), url.isFileURL {
+                    url.path
+                } else {
+                    target
+                }
+                let fileURL = try await stageGuestFile(path, invocation: invocation, in: batchDirectory, index: index)
+                items.append(.file(fileURL))
+            }
+            try await HostModalPresenter.share(items)
+            return 0
+        } catch is CancellationError {
+            return 1
+        } catch {
+            let message = (error as? Failure)?.message ?? error.localizedDescription
+            try await invocation.standardError.write(Data("swipterm share: \(message)\n".utf8))
+            return (error as? Failure)?.status ?? 1
+        }
+    }
+
+    func handleSave(_ invocation: HostCommandInvocation, arguments: ArraySlice<String>) async throws -> Int32 {
+        let usageText = Self.commandUsage("save")
+        var targets: [String] = []
+        var parsingOptions = true
+        for argument in arguments {
+            if parsingOptions, argument == "--" {
+                parsingOptions = false
+                continue
+            }
+            if parsingOptions, argument == "-h" || argument == "--help" {
+                try await invocation.standardOutput.write(Data(usageText.utf8))
+                return 0
+            }
+            if parsingOptions, argument.hasPrefix("-"), argument.count > 1 {
+                try await invocation.standardError.write(Data("swipterm save: unknown option: \(argument)\n\(usageText)".utf8))
+                return 2
+            }
+            targets.append(argument)
+        }
+        guard !targets.isEmpty else {
+            try await invocation.standardError.write(Data(usageText.utf8))
+            return 2
+        }
+
+        let batchDirectory = try Self.makeStagingDirectory(prefix: "SwiptermSave")
+        defer {
+            try? FileManager.default.removeItem(at: batchDirectory)
+        }
+        do {
+            var stagedURLs: [URL] = []
+            for (index, target) in targets.enumerated() {
+                let path = if let url = URL(string: target), url.isFileURL {
+                    url.path
+                } else {
+                    target
+                }
+                try await stagedURLs.append(stageGuestFile(path, invocation: invocation, in: batchDirectory, index: index))
+            }
+            guard try await HostModalPresenter.presentDocumentPicker(.export(stagedURLs)) != nil else {
+                return 1
+            }
+            return 0
+        } catch is CancellationError {
+            return 1
+        } catch {
+            let message = (error as? Failure)?.message ?? error.localizedDescription
+            try await invocation.standardError.write(Data("swipterm save: \(message)\n".utf8))
+            return (error as? Failure)?.status ?? 1
+        }
+    }
+
+    func handlePick(_ invocation: HostCommandInvocation, arguments: ArraySlice<String>) async throws -> Int32 {
+        var photo = false
+        var force = false
+        var help = false
+        var positional: [String] = []
+        var parsingOptions = true
+
+        do {
+            for argument in arguments {
+                if parsingOptions, argument == "--" {
+                    parsingOptions = false
+                    continue
+                }
+                if parsingOptions, argument.hasPrefix("--") {
+                    switch argument {
+                    case "--photo", "--photos":
+                        photo = true
+                    case "--force":
+                        force = true
+                    case "--help":
+                        help = true
+                    default:
+                        throw Failure(message: "unknown option: \(argument)\n\(Self.pickUsage)", status: 2)
+                    }
+                    continue
+                }
+                if parsingOptions, argument.hasPrefix("-"), argument.count > 1 {
+                    for flag in argument.dropFirst() {
+                        switch flag {
+                        case "p":
+                            photo = true
+                        case "f":
+                            force = true
+                        case "h":
+                            help = true
+                        default:
+                            throw Failure(message: "unknown option: -\(flag)\n\(Self.pickUsage)", status: 2)
+                        }
+                    }
+                    continue
+                }
+                positional.append(argument)
+            }
+
+            if help {
+                try await invocation.standardOutput.write(Data(Self.pickUsage.utf8))
+                return 0
+            }
+            guard positional.count <= 1 else {
+                throw Failure(message: Self.pickUsage, status: 2)
+            }
+
+            guard let fileSystem = await MainActor.run(body: { system.guestFileSystem }) else {
+                throw ContainerError.noMachine
+            }
+
+            let rawDest = positional.first
+            let destPath = rawDest.map {
+                Self.resolveGuestPath($0, workingDirectory: invocation.workingDirectory, home: invocation.environment["HOME"])
+            } ?? invocation.workingDirectory
+
+            let targetIsDirectory: Bool
+            do {
+                let stat = try await fileSystem.stat(destPath)
+                if stat == .directory {
+                    targetIsDirectory = true
+                } else if stat == .regular || stat == .symbolicLink {
+                    guard force else {
+                        throw Failure(message: "\(rawDest ?? destPath): File exists (use -f to overwrite)")
+                    }
+                    targetIsDirectory = false
+                } else {
+                    throw Failure(message: "\(rawDest ?? destPath): Invalid destination")
+                }
+            } catch let error as LinuxError where error == .ENOENT {
+                if rawDest?.hasSuffix("/") == true {
+                    throw Failure(message: "\(rawDest!): No such directory")
+                }
+                let parent = (destPath as NSString).deletingLastPathComponent
+                let parentPath = parent.isEmpty ? "/" : parent
+                guard (try? await fileSystem.stat(parentPath)) == .directory else {
+                    throw Failure(message: "\(parentPath): No such directory")
+                }
+                targetIsDirectory = false
+            }
+
+            let writtenPaths: [String]
+            if photo {
+                guard let providers = try await HostModalPresenter.presentPhotoPicker(allowsMultipleSelection: targetIsDirectory) else {
+                    return 1
+                }
+                writtenPaths = try await importPickedProviders(
+                    providers,
+                    fileSystem: fileSystem,
+                    destPath: destPath,
+                    targetIsDirectory: targetIsDirectory,
+                    force: force
+                )
+            } else {
+                guard let urls = try await HostModalPresenter.presentDocumentPicker(.openFiles(allowsMultiple: targetIsDirectory)), !urls.isEmpty else {
+                    return 1
+                }
+                writtenPaths = try await importPickedURLs(
+                    urls,
+                    fileSystem: fileSystem,
+                    destPath: destPath,
+                    targetIsDirectory: targetIsDirectory,
+                    force: force
+                )
+            }
+
+            guard !writtenPaths.isEmpty else {
+                return 1
+            }
+            let output = writtenPaths.joined(separator: "\n") + "\n"
+            try await invocation.standardOutput.write(Data(output.utf8))
+            return 0
+        } catch let error as LinuxError where error == .EPIPE {
+            return 0
+        } catch is CancellationError {
+            return 1
+        } catch let error as Failure {
+            let suffix = error.message.hasSuffix("\n") ? "" : "\n"
+            try await invocation.standardError.write(Data("swipterm pick: \(error.message)\(suffix)".utf8))
+            return error.status
+        } catch {
+            try await invocation.standardError.write(Data("swipterm pick: \(error.localizedDescription)\n".utf8))
+            return 1
+        }
+    }
+
+    private func importPickedURLs(
+        _ urls: [URL],
+        fileSystem: LinuxFileSystem,
+        destPath: String,
+        targetIsDirectory: Bool,
+        force: Bool
+    ) async throws -> [String] {
+        var written: [String] = []
+        var reserved: Set<String> = []
+        for url in urls {
+            let fileName = url.lastPathComponent.isEmpty ? "file" : url.lastPathComponent
+            let guestTarget = try await resolvePickTargetPath(
+                fileName: fileName,
+                destPath: destPath,
+                targetIsDirectory: targetIsDirectory,
+                force: force,
+                reserved: &reserved,
+                fileSystem: fileSystem
+            )
+            try await writeSourceURL(url, securityScoped: true, convertImageIfNeeded: false, toGuestPath: guestTarget, fileSystem: fileSystem)
+            written.append(guestTarget)
+        }
+        return written
+    }
+
+    private func importPickedProviders(
+        _ providers: [PickedPhotoProvider],
+        fileSystem: LinuxFileSystem,
+        destPath: String,
+        targetIsDirectory: Bool,
+        force: Bool
+    ) async throws -> [String] {
+        var written: [String] = []
+        var reserved: Set<String> = []
+        for item in providers {
+            let provider = item.provider
+            guard let type = Self.pickableType(of: provider) else { continue }
+            let tempFile = try await Self.loadProviderToTemporaryFile(provider, type: type)
+            defer {
+                try? FileManager.default.removeItem(at: tempFile.directory)
+            }
+            var baseName = provider.suggestedName ?? tempFile.url.deletingPathExtension().lastPathComponent
+            if baseName.isEmpty {
+                baseName = "photo"
+            }
+            var ext = tempFile.url.pathExtension
+            if ext.isEmpty {
+                ext = type.preferredFilenameExtension ?? ""
+            }
+            let isNonNativeImage = type.conforms(to: .image) && !Self.linuxNativeImageExtensions.contains(ext.lowercased())
+            if isNonNativeImage {
+                ext = "png"
+            }
+            let fileName = ext.isEmpty ? baseName : "\((baseName as NSString).deletingPathExtension.isEmpty ? baseName : (baseName as NSString).deletingPathExtension).\(ext)"
+            let guestTarget = try await resolvePickTargetPath(
+                fileName: fileName,
+                destPath: destPath,
+                targetIsDirectory: targetIsDirectory,
+                force: force,
+                reserved: &reserved,
+                fileSystem: fileSystem
+            )
+            try await writeSourceURL(
+                tempFile.url,
+                securityScoped: false,
+                convertImageIfNeeded: isNonNativeImage,
+                toGuestPath: guestTarget,
+                fileSystem: fileSystem
+            )
+            written.append(guestTarget)
+        }
+        return written
+    }
+
+    private func resolvePickTargetPath(
+        fileName: String,
+        destPath: String,
+        targetIsDirectory: Bool,
+        force: Bool,
+        reserved: inout Set<String>,
+        fileSystem: LinuxFileSystem
+    ) async throws -> String {
+        guard targetIsDirectory else {
+            return destPath
+        }
+        let prefix = destPath == "/" ? "/" : destPath + "/"
+        let nsName = fileName as NSString
+        let ext = nsName.pathExtension
+        let stem = ext.isEmpty ? fileName : nsName.deletingPathExtension
+        var candidate = prefix + fileName
+        if !force {
+            var counter = 1
+            while true {
+                let exists: Bool = if reserved.contains(candidate) {
+                    true
+                } else {
+                    (try? await fileSystem.stat(candidate)) != nil
+                }
+                guard exists else { break }
+                let nextName = ext.isEmpty ? "\(stem)-\(counter)" : "\(stem)-\(counter).\(ext)"
+                candidate = prefix + nextName
+                counter += 1
+            }
+        }
+        reserved.insert(candidate)
+        return candidate
+    }
+
+    private func writeSourceURL(
+        _ sourceURL: URL,
+        securityScoped: Bool,
+        convertImageIfNeeded: Bool,
+        toGuestPath guestPath: String,
+        fileSystem: LinuxFileSystem
+    ) async throws {
+        let access = securityScoped ? sourceURL.startAccessingSecurityScopedResource() : false
+        defer {
+            if access {
+                sourceURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let values = try sourceURL.resourceValues(forKeys: [.isDirectoryKey])
+        if values.isDirectory == true {
+            throw Failure(message: "\(sourceURL.lastPathComponent): Is a directory")
+        }
+
+        if convertImageIfNeeded {
+            guard let image = try UIImage(data: Data(contentsOf: sourceURL)) else {
+                throw CocoaError(.fileReadCorruptFile, userInfo: [NSURLErrorKey: sourceURL])
+            }
+            let png = HostPasteStaging.normalizedPNGData(for: image)
+            if let hostDest = await mappedHostURL(forGuestPath: guestPath, requireWritable: true) {
+                try png.write(to: hostDest, options: .atomic)
+            } else {
+                try await fileSystem.writeFile(guestPath, contents: png, permissions: 0o644)
+            }
+            return
+        }
+
+        if let hostDest = await mappedHostURL(forGuestPath: guestPath, requireWritable: true) {
+            if FileManager.default.fileExists(atPath: hostDest.path) {
+                try FileManager.default.removeItem(at: hostDest)
+            }
+            if clonefile(sourceURL.path, hostDest.path, 0) != 0 {
+                try FileManager.default.copyItem(at: sourceURL, to: hostDest)
+            }
+            return
+        }
+
+        let data = try Data(contentsOf: sourceURL)
+        try await fileSystem.writeFile(guestPath, contents: data, permissions: 0o644)
+    }
+
+    private static func pickableType(of provider: NSItemProvider) -> UTType? {
+        let types = provider.registeredTypeIdentifiers.compactMap(UTType.init)
+        if let image = types.first(where: { $0.conforms(to: .image) }) {
+            return image
+        }
+        if let movie = types.first(where: { $0.conforms(to: .movie) || $0.conforms(to: .audiovisualContent) }) {
+            return movie
+        }
+        return types.first { $0.conforms(to: .item) }
+    }
+
+    private static func loadProviderToTemporaryFile(
+        _ provider: NSItemProvider,
+        type: UTType
+    ) async throws -> (url: URL, directory: URL) {
+        let directory = try makeStagingDirectory(prefix: "SwiptermPick")
+        do {
+            let copied: URL = try await withCheckedThrowingContinuation { continuation in
+                _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+                    guard let url else {
+                        continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown))
+                        return
+                    }
+                    let destination = directory.appendingPathComponent(url.lastPathComponent)
+                    do {
+                        if clonefile(url.path, destination.path, 0) != 0 {
+                            try FileManager.default.copyItem(at: url, to: destination)
+                        }
+                        continuation.resume(returning: destination)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+            return (copied, directory)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    static func pickCompletionCandidates(for words: [String]) -> [(value: String, description: String)] {
+        let current = words[words.count - 1]
+        let prior = words.dropLast()
+        guard current.hasPrefix("-") else { return [] }
+        let includeShort = !current.hasPrefix("--")
+        var candidates: [(value: String, description: String)] = []
+        for option in pickOptions {
+            let long = "--\(option.long)"
+            let used = prior.contains(long) || prior.contains { token in
+                token.hasPrefix("-") && !token.hasPrefix("--") && token.dropFirst().contains(option.short)
+            }
+            guard !used else { continue }
+            if includeShort {
+                candidates.append(("-\(option.short)", option.description))
+            }
+            candidates.append((long, option.description))
+        }
+        return candidates.filter { $0.value.hasPrefix(current) }
+    }
+}

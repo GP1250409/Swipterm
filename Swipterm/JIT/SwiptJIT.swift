@@ -88,6 +88,47 @@
             connect(userInitiated: true)
         }
 
+        var commandStatusDescription: String {
+            if isActive {
+                return "enabled"
+            }
+            if !isEnabled {
+                return isPrepared ? "disabled (prepared)" : "disabled"
+            }
+            return switch status {
+            case .searching: "not enabled (searching for Swipt)"
+            case .notFound: "not enabled (Swipt not found)"
+            case .connecting: "not enabled (connecting to Swipt)"
+            case .unauthenticated: token.isEmpty ? "not enabled (Swipt token required)" : "not enabled (incorrect Swipt token)"
+            case .connected: "not enabled (connected)"
+            case .enabling: "enabling"
+            case .unreachable: "not enabled (not connected)"
+            }
+        }
+
+        func enableFromCommand() async throws {
+            setEnabled(true)
+            if isActive {
+                return
+            }
+            refresh()
+            for _ in 0 ..< 100 {
+                try Task.checkCancellation()
+                if isActive {
+                    return
+                }
+                if status != .searching, status != .connecting, status != .enabling, enableTask == nil {
+                    break
+                }
+                try await Task.sleep(seconds: 0.05)
+            }
+            if isActive {
+                return
+            }
+            let message = errorMessage ?? commandStatusDescription
+            throw NSError(domain: "SwiptJIT", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+
         func refresh() {
             guard !isPrepared, enableTask == nil else { return }
             let isTraced = Self.isTraced

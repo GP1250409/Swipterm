@@ -5,6 +5,7 @@ nonisolated extension HostCommands {
     private static let containerCommands: [(name: String, arguments: String, description: String)] = [
         ("list", "", "List containers"),
         ("create", "<name> [options]", "Create a container"),
+        ("kernel", "[<container>] [<kernel>]", "Show or set the kernel of a container"),
         ("check", "<container>", "Check that a container can start on its own"),
         ("mount", "[--rw] <container> [<dir>]", "Mount the disk of another container (default: /mnt/<name>)"),
         ("umount", "<container|dir>", "Unmount the disk of another container"),
@@ -46,6 +47,14 @@ nonisolated extension HostCommands {
         ("commands", containerCommands.map { (containerCommandSyntax($0.name), $0.description) }),
     ])
 
+    static let kernelUsage = usage("swipterm container kernel [<container>] [<kernel>]", [
+        ("kernels", [
+            ("swipterm", "Swipterm built-in kernel"),
+            ("container", "Latest kernel installed in the container"),
+            ("<release>", "Installed kernel release"),
+        ]),
+    ])
+
     private static func createUsage(defaultSSHPort: Int) -> String {
         usage("swipterm container \(containerCommandSyntax("create"))", createOptions.map { section in
             (section.title, section.options.map { option in
@@ -76,6 +85,8 @@ nonisolated extension HostCommands {
                 return 0
             case "create":
                 return try await createContainer(invocation, arguments: rest)
+            case "kernel":
+                return try await handleContainerKernel(invocation, arguments: rest)
             case "check":
                 return try await checkContainer(invocation, arguments: rest)
             case "mount":
@@ -104,7 +115,11 @@ nonisolated extension HostCommands {
         }
     }
 
-    static func containerCompletionCandidates(for words: [String], containers: [String]) -> [(value: String, description: String)] {
+    static func containerCompletionCandidates(
+        for words: [String],
+        otherContainers: [String],
+        allContainers: [(name: String, id: String)]
+    ) -> [(value: String, description: String)] {
         let current = words[words.count - 1]
         if words.count == 1 {
             return containerCommands.map { ($0.name, $0.description) }.filter { $0.0.hasPrefix(current) }
@@ -132,11 +147,28 @@ nonisolated extension HostCommands {
                 return candidates.filter { $0.value.hasPrefix(current) }
             }
             return createOptions.flatMap(\.options).map { ($0.flag, $0.description) }.filter { $0.0.hasPrefix(current) }
+        case "kernel":
+            if current.hasPrefix("-") {
+                return [("-h", "Show help"), ("--help", "Show help")].filter { $0.0.hasPrefix(current) }
+            }
+            if positional.isEmpty {
+                return allContainers.filter { $0.name.hasPrefix(current) }.map { ($0.name, "Container") }
+            }
+            if positional.count == 1, let match = allContainers.first(where: { $0.name == positional[0] }) {
+                let releases = (try? LinuxRootImage.installedKernels(at: ContainerStore.rootURL(for: match.id))) ?? []
+                var kernels = [("swipterm", "Swipterm built-in kernel")]
+                if !releases.isEmpty {
+                    kernels.append(("container", "Latest installed kernel"))
+                    kernels.append(contentsOf: releases.map { ($0, "Installed kernel") })
+                }
+                return kernels.filter { $0.0.hasPrefix(current) }
+            }
+            return []
         case "mount" where current.hasPrefix("-"):
             return [("--rw", "Mount read-write")].filter { $0.0.hasPrefix(current) }
         case "check", "mount", "umount", "unmount", "chroot", "delete", "rm":
             guard positional.isEmpty else { return [] }
-            return containers.filter { $0.hasPrefix(current) }.map { ($0, "Container") }
+            return otherContainers.filter { $0.hasPrefix(current) }.map { ($0, "Container") }
         default:
             return []
         }
@@ -399,6 +431,95 @@ nonisolated extension HostCommands {
         }
         await creation.cancel()
         return 1
+    }
+
+    private func handleContainerKernel(_ invocation: HostCommandInvocation, arguments: [String]) async throws -> Int32 {
+        var positional: [String] = []
+        var parsingOptions = true
+        for argument in arguments {
+            if parsingOptions, argument == "--" {
+                parsingOptions = false
+                continue
+            }
+            if parsingOptions, argument == "-h" || argument == "--help" {
+                try await invocation.standardOutput.write(Data(Self.kernelUsage.utf8))
+                return 0
+            }
+            if parsingOptions, argument.hasPrefix("-"), argument.count > 1 {
+                throw Failure(message: "unknown option: \(argument)\n\(Self.kernelUsage)", status: 2)
+            }
+            positional.append(argument)
+        }
+        guard positional.count <= 2 else {
+            throw Failure(message: Self.kernelUsage, status: 2)
+        }
+
+        var container: LinuxContainer = try await MainActor.run {
+            if let reference = positional.first {
+                return try resolve(reference)
+            }
+            guard let active = store.activeContainer else {
+                throw ContainerError.noMachine
+            }
+            return active
+        }
+        let containerID = container.id
+        let installedKernels = await Task.detached {
+            (try? LinuxRootImage.installedKernels(at: ContainerStore.rootURL(for: containerID))) ?? []
+        }.value
+
+        if positional.count <= 1 {
+            let resolved = container.metadata.effectiveKernel.resolved(in: installedKernels)
+            if resolved != container.metadata.effectiveKernel {
+                var updated = container
+                updated.metadata.kernel = resolved
+                await MainActor.run { store.update(updated) }
+            }
+            let currentName = switch resolved {
+            case .swipterm: "swipterm"
+            case .container: "container"
+            case let .release(release): release
+            }
+            var available = ["swipterm"]
+            if !installedKernels.isEmpty {
+                available.append("container")
+                available.append(contentsOf: installedKernels)
+            }
+            let output = """
+            kernel: \(currentName)
+            available: \(available.joined(separator: ", "))
+            """ + "\n"
+            try await invocation.standardOutput.write(Data(output.utf8))
+            return 0
+        }
+
+        let selection = positional[1]
+        let targetKernel: ContainerKernel
+        switch selection {
+        case "swipterm":
+            targetKernel = .swipterm
+        case "container":
+            guard !installedKernels.isEmpty else {
+                throw Failure(message: "no Linux kernel is installed in \(container.metadata.name)")
+            }
+            targetKernel = .container
+        default:
+            guard installedKernels.contains(selection) else {
+                throw Failure(message: "kernel \(selection) is not installed in \(container.metadata.name)")
+            }
+            targetKernel = .release(selection)
+        }
+
+        container.metadata.kernel = targetKernel
+        let updated = container
+        let needsRestart = await MainActor.run {
+            store.update(updated)
+            return updated.id == store.activeContainerID && system.state == .running
+        }
+        if needsRestart {
+            try await invocation.standardOutput.write(Data("Updated kernel to \(selection). Run 'swipterm restart' to apply.\n".utf8))
+        }
+        return 0
     }
 
     private func checkContainer(_ invocation: HostCommandInvocation, arguments: [String]) async throws -> Int32 {
