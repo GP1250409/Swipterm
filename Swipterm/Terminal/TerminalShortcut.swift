@@ -13,25 +13,14 @@ nonisolated struct TerminalShortcut: Codable, Hashable, Identifiable, Sendable {
         set { icon = newValue }
     }
 
-    var startupInput: Data? {
-        var lines: [String] = []
-        let directory = directory.trimmingCharacters(in: .whitespaces)
-        if !directory.isEmpty {
-            lines.append("cd " + Self.quotedPath(directory))
-        }
-        let command = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !command.isEmpty {
-            lines.append(contentsOf: command.components(separatedBy: .newlines))
-        }
-        guard !lines.isEmpty else { return nil }
-        return Data(lines.map { $0 + "\r" }.joined().utf8)
+    var effectiveDirectory: String? {
+        let trimmed = directory.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func quotedPath(_ path: String) -> String {
-        let prefix = path == "~" ? "~" : path.hasPrefix("~/") ? "~/" : ""
-        let rest = path.dropFirst(prefix.count)
-        guard !rest.isEmpty else { return prefix }
-        return prefix + "'" + rest.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    var effectiveCommand: String? {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 

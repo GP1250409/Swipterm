@@ -46,7 +46,7 @@ final class TerminalSession: Identifiable {
         self.number = number
         self.shortcut = shortcut
         self.services = services
-        let relay = TerminalRelay(startupInput: shortcut?.startupInput)
+        let relay = TerminalRelay()
         self.relay = relay
         session = InMemoryTerminalSession(
             write: { data in
@@ -136,7 +136,12 @@ final class TerminalSession: Identifiable {
             }
             guard !isClosed else { return }
             let size = relay.size
-            let handle = try await system.openSession(columns: size.columns, rows: size.rows)
+            let handle = try await system.openSession(
+                columns: size.columns,
+                rows: size.rows,
+                workingDirectory: shortcut?.effectiveDirectory,
+                command: shortcut?.effectiveCommand
+            )
             guard !isClosed else {
                 handle.terminal.close()
                 return
@@ -156,9 +161,6 @@ final class TerminalSession: Identifiable {
                 while let data = await terminal.read() {
                     await relay.waitWhileBacklogged()
                     guard !relay.isAborted else { break }
-                    if !data.isEmpty {
-                        relay.recordOutput()
-                    }
                     session.receive(data)
                     if firstPtyOutput.claim() {
                         Task { @MainActor [weak self] in
@@ -294,15 +296,11 @@ private final nonisolated class TerminalRelay: @unchecked Sendable {
     private var aborted = false
     private var drainingExit = false
     private var backlogWaiter: CheckedContinuation<Void, Never>?
-    private var lastOutputUptime: TimeInterval = 0
-    private var startupInput: Data?
-    private var startupInputTimer: DispatchSourceTimer?
 
     let inputStream: AsyncStream<Data>
     private let inputContinuation: AsyncStream<Data>.Continuation
 
-    init(startupInput: Data?) {
-        self.startupInput = startupInput
+    init() {
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self)
         inputStream = stream
         inputContinuation = continuation
@@ -322,40 +320,6 @@ private final nonisolated class TerminalRelay: @unchecked Sendable {
         }
         if ready {
             inputContinuation.yield(data)
-        }
-    }
-
-    func recordOutput() {
-        let now = ProcessInfo.processInfo.systemUptime
-        lock.withLock {
-            lastOutputUptime = now
-            guard startupInput != nil, startupInputTimer == nil else { return }
-            let timer = DispatchSource.makeTimerSource()
-            timer.schedule(deadline: .now() + .milliseconds(300))
-            timer.setEventHandler { [weak self] in
-                self?.sendStartupInput()
-            }
-            timer.activate()
-            startupInputTimer = timer
-        }
-    }
-
-    private func sendStartupInput() {
-        let now = ProcessInfo.processInfo.systemUptime
-        let (input, timer): (Data?, DispatchSourceTimer?) = lock.withLock {
-            guard let startupInput, let startupInputTimer else { return (nil, nil) }
-            let remaining = 0.3 - (now - lastOutputUptime)
-            if remaining > 0 {
-                startupInputTimer.schedule(deadline: .now() + .nanoseconds(Int((remaining * 1_000_000_000).rounded(.up))))
-                return (nil, nil)
-            }
-            self.startupInput = nil
-            self.startupInputTimer = nil
-            return (startupInput, startupInputTimer)
-        }
-        timer?.cancel()
-        if let input {
-            sendInput(input)
         }
     }
 
@@ -415,19 +379,16 @@ private final nonisolated class TerminalRelay: @unchecked Sendable {
 
     func abort() -> LinuxTerminal? {
         inputContinuation.finish()
-        let (terminal, waiter, timer) = lock.withLock {
+        let (terminal, waiter) = lock.withLock {
             aborted = true
             backlogged = false
             defer {
                 currentTerminal = nil
                 backlogWaiter = nil
-                startupInput = nil
-                startupInputTimer = nil
             }
-            return (currentTerminal, backlogWaiter, startupInputTimer)
+            return (currentTerminal, backlogWaiter)
         }
         waiter?.resume()
-        timer?.cancel()
         return terminal
     }
 }

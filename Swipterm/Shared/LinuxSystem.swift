@@ -379,20 +379,31 @@ final class LinuxSystem {
         }
     }
 
-    func openSession(columns: UInt16, rows: UInt16) async throws -> SessionHandle {
+    func openSession(
+        columns: UInt16,
+        rows: UInt16,
+        workingDirectory: String? = nil,
+        command: String? = nil
+    ) async throws -> SessionHandle {
         guard let runtime, state == .running else {
             throw LinuxError.ESRCH
         }
         let terminal = try runtime.makeTerminal(size: LinuxTerminal.Size(columns: columns, rows: rows))
         do {
-            let process = try await runtime.login(user: store.activeContainer!.metadata.defaultUser, on: terminal, environment: [
-                "TERM": "xterm-256color",
-                "COLORTERM": "truecolor",
-                "LANG": "C.UTF-8",
-                "TZ": TimeZone.current.identifier,
-                "BROWSER": "/run/host-bin/xdg-open",
-                "WAYLAND_DISPLAY": "/run/host/wayland-0",
-            ])
+            let process = try await runtime.login(
+                user: store.activeContainer!.metadata.defaultUser,
+                on: terminal,
+                workingDirectory: workingDirectory,
+                command: command,
+                environment: [
+                    "TERM": "xterm-256color",
+                    "COLORTERM": "truecolor",
+                    "LANG": "C.UTF-8",
+                    "TZ": TimeZone.current.identifier,
+                    "BROWSER": "/run/host-bin/xdg-open",
+                    "WAYLAND_DISPLAY": "/run/host/wayland-0",
+                ]
+            )
             return SessionHandle(terminal: terminal, process: process)
         } catch {
             terminal.close()
