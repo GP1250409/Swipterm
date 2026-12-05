@@ -12,21 +12,31 @@ struct HostMountsSection: View {
         WithPerceptionTracking {
             let entries = hostMounts.entries
             Section {
-                ForEach(entries) { entry in
-                    NavigationLinkCompat(value: ContainerRoute.editMount(entry), path: $path) {
-                        HostMountRow(entry: entry)
+                if entries.isEmpty {
+                    Button("New Mount") {
+                        path.append(.newMount)
+                    }
+                } else {
+                    ForEach(entries) { entry in
+                        NavigationLinkCompat(value: ContainerRoute.editMount(entry), path: $path) {
+                            HostMountRow(entry: entry)
+                        }
                     }
                 }
             } header: {
-                HStack {
+                if entries.isEmpty {
                     Text("Mounts")
-                    Spacer()
-                    Button {
-                        path.append(.newMount)
-                    } label: {
-                        Image(systemName: "plus")
+                } else {
+                    HStack {
+                        Text("Mounts")
+                        Spacer()
+                        Button {
+                            path.append(.newMount)
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel(Text("New Mount"))
                     }
-                    .accessibilityLabel(Text("New Mount"))
                 }
             }
         }
