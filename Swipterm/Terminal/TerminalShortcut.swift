@@ -1,5 +1,6 @@
 import Foundation
 import SwiptermKit
+import UIKit
 
 nonisolated struct TerminalShortcut: Codable, Hashable, Identifiable, Sendable {
     var id = UUID()
@@ -35,6 +36,14 @@ extension TerminalShortcut {
         else { return [] }
 
         var suggestions: [TerminalShortcut] = []
+        #if DEBUG || SIDELOAD
+            if HostExecution.isAvailable, HostExecution.defaultShell() != nil {
+                let icon = await MainActor.run {
+                    UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+                }
+                suggestions.append(TerminalShortcut(name: "Host", command: "swipterm host", icon: icon))
+            }
+        #endif
         do {
             let config = try await fileSystem.contents(of: "\(home)/.ssh/config")
             for host in sshHosts(in: String(decoding: config, as: UTF8.self)) {

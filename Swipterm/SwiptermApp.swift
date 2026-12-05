@@ -4,6 +4,9 @@ import SwiftUI
 @main
 enum SwiptermMain {
     static func main() {
+        #if DEBUG || SIDELOAD
+            HostExecution.runTerminalHelperIfNeeded()
+        #endif
         #if (DEBUG || SIDELOAD) && !targetEnvironment(simulator)
             UnsandboxedPlatform.removeMemoryLimit()
             SwiptJIT.enableUnsandboxedJIT()

@@ -68,6 +68,9 @@ nonisolated struct HostCommands: Sendable {
         #endif
         #if DEBUG || SIDELOAD
             list.append(("jit", "[status|on|off|token <token>]", "Manage JIT compilation"))
+            if HostExecution.isAvailable {
+                list.append(("host", "[options] [<command> [arg...]]", "Run a command or shell on the host"))
+            }
         #endif
         list.append(contentsOf: [
             mountCommandEntry,
@@ -354,6 +357,8 @@ nonisolated struct HostCommands: Sendable {
         #if DEBUG || SIDELOAD
             case "jit":
                 return try await handleJIT(invocation, arguments: rest)
+            case "host" where HostExecution.isAvailable:
+                return try await handleHost(invocation, arguments: rest)
         #endif
         case "mount":
             return try await handleMount(invocation, arguments: rest)
@@ -395,6 +400,9 @@ nonisolated struct HostCommands: Sendable {
         #if DEBUG || SIDELOAD
             if topic == "jit" {
                 return jitUsage
+            }
+            if topic == "host", HostExecution.isAvailable {
+                return hostUsage
             }
         #endif
         return nil
@@ -612,6 +620,9 @@ nonisolated struct HostCommands: Sendable {
                 }
                 guard words.count == 2 else { return [] }
                 return jitModes.filter { $0.value.hasPrefix(current) }
+
+            case "host" where HostExecution.isAvailable:
+                return hostCompletionCandidates(for: Array(words.dropFirst()))
         #endif
 
         #if DEBUG || SIDELOAD || TESTFLIGHT

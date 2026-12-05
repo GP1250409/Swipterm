@@ -330,7 +330,7 @@ nonisolated extension HostCommands {
         return directory
     }
 
-    private func mappedHostURL(forGuestPath guestPath: String, requireWritable: Bool) async -> URL? {
+    func mappedHostURL(forGuestPath guestPath: String, requireWritable: Bool) async -> URL? {
         let mounts: [HostMount] = await MainActor.run { hostMounts.activeMounts }
         if !requireWritable, guestPath.hasPrefix(HostPasteStaging.guestDirectory + "/") {
             let suffix = String(guestPath.dropFirst(HostPasteStaging.guestDirectory.count + 1))
