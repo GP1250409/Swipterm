@@ -101,7 +101,10 @@ nonisolated enum ConsoleText {
                 lines.append(String(line))
                 line.removeAll()
             case "\r":
-                let following = next()
+                var following = next()
+                while following == "\r" {
+                    following = next()
+                }
                 if following != "\n" {
                     line.removeAll()
                 }
