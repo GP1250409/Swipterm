@@ -1,17 +1,6 @@
 import Perception
 import SwiftUI
 
-struct SetupSSH: Equatable {
-    var isEnabled = false
-    var port = ""
-    var authentication = SSHAuthentication.password
-    var authorizedKeys = ""
-
-    func validPort(default defaultPort: Int) -> Int? {
-        port.isEmpty ? defaultPort : Int(port).flatMap { SSHServer.ports.contains($0) ? $0 : nil }
-    }
-}
-
 struct SetupSSHView: View {
     @Binding var ssh: SetupSSH
 
@@ -136,6 +125,8 @@ struct SetupSoftwareView: View {
     @Binding var software: ContainerSoftware
     @Binding var ssh: SetupSSH
     let shells: [LoginShell]
+    let developerTools: [DeveloperTool]
+    let agents: [CodingAgent]
 
     @Environment(LinuxSystem.self) private var system
 
@@ -168,7 +159,7 @@ struct SetupSoftwareView: View {
             }
 
             Section("Developer Tools") {
-                ForEach(DeveloperTool.allCases, id: \.self) { tool in
+                ForEach(developerTools, id: \.self) { tool in
                     let isSelected = software.developerTools.contains(tool)
                     SetupSelectionRow(title: Text(tool.displayName), isSelected: isSelected) {
                         software.setDeveloperTool(tool, isEnabled: !isSelected)
@@ -178,7 +169,7 @@ struct SetupSoftwareView: View {
 
             #if DEBUG || SIDELOAD || TESTFLIGHT
                 Section("Coding Agents") {
-                    ForEach(CodingAgent.allCases, id: \.self) { agent in
+                    ForEach(agents, id: \.self) { agent in
                         let isSelected = software.agents.contains(agent)
                         SetupSelectionRow(title: Text(agent.displayName), isSelected: isSelected) {
                             software.setAgent(agent, isEnabled: !isSelected)

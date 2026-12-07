@@ -1,6 +1,13 @@
 import SwiptermKernel
 import SwiptermKit
 
+nonisolated enum KernelSource: String, Sendable {
+    case host
+    case container
+    case bundled
+    case none
+}
+
 nonisolated enum ContainerKernel: Hashable, Sendable {
     case swipterm
     case container

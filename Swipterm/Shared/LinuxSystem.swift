@@ -1,7 +1,9 @@
 import Foundation
 import Perception
 import SwiptermKit
-import UIKit
+#if canImport(UIKit)
+    import UIKit
+#endif
 
 @Perceptible
 final class LinuxSystem {
@@ -47,7 +49,6 @@ final class LinuxSystem {
     var onWillShutdown: (() -> Void)?
     let network: NetworkMonitor
     let portForwarding: PortForwardingStore
-    @PerceptionIgnored weak var sessionManager: TerminalSessionManager?
 
     private var runtime: LinuxRuntime? {
         didSet {
@@ -74,80 +75,31 @@ final class LinuxSystem {
     private var isInBackground = false
     private var isSuspended = false
     private var suspendedAt: Date?
-    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    #if canImport(UIKit)
+        private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    #endif
 
     @PerceptionIgnored private let store: ContainerStore
-    @PerceptionIgnored private let settings: AppSettings
-    @PerceptionIgnored private let fonts: ImportedFontStore
     #if DEBUG || SIDELOAD || TESTFLIGHT
         @PerceptionIgnored private let location: HostLocation
     #endif
-    #if DEBUG || SIDELOAD
-        @PerceptionIgnored private let jit: SwiptJIT
-    #endif
-    @PerceptionIgnored private let hostMounts: HostMountStore
-    @PerceptionIgnored private let clipboard: HostClipboard
-    @PerceptionIgnored private let pasteStaging: HostPasteStaging
-    @PerceptionIgnored private let catalog: LinuxDistributionCatalogStore
     @PerceptionIgnored private let powerUsage: PowerUsageStore
+    @PerceptionIgnored private let host: any HostIntegration
 
-    #if DEBUG || SIDELOAD
+    #if DEBUG || SIDELOAD || TESTFLIGHT
         init(
             store: ContainerStore,
-            settings: AppSettings,
-            fonts: ImportedFontStore,
             location: HostLocation,
-            jit: SwiptJIT,
-            hostMounts: HostMountStore,
-            clipboard: HostClipboard,
-            pasteStaging: HostPasteStaging,
-            catalog: LinuxDistributionCatalogStore,
             powerUsage: PowerUsageStore,
-            portForwarding: PortForwardingStore
+            portForwarding: PortForwardingStore,
+            host: any HostIntegration
         ) {
             self.store = store
-            self.portForwarding = portForwarding
-            network = NetworkMonitor(store: portForwarding)
-            self.settings = settings
-            self.fonts = fonts
             self.location = location
-            self.jit = jit
-            self.hostMounts = hostMounts
-            self.clipboard = clipboard
-            self.pasteStaging = pasteStaging
-            self.catalog = catalog
             self.powerUsage = powerUsage
-            #if SWIPTERM_STORE_SCREENSHOTS && targetEnvironment(simulator)
-                state = StoreScreenshot.current == .setup ? .setup : .running
-            #else
-                isInBackground = UIApplication.shared.applicationState == .background
-                observeApplicationLifecycle()
-            #endif
-        }
-    #elseif TESTFLIGHT
-        init(
-            store: ContainerStore,
-            settings: AppSettings,
-            fonts: ImportedFontStore,
-            location: HostLocation,
-            hostMounts: HostMountStore,
-            clipboard: HostClipboard,
-            pasteStaging: HostPasteStaging,
-            catalog: LinuxDistributionCatalogStore,
-            powerUsage: PowerUsageStore,
-            portForwarding: PortForwardingStore
-        ) {
-            self.store = store
             self.portForwarding = portForwarding
+            self.host = host
             network = NetworkMonitor(store: portForwarding)
-            self.settings = settings
-            self.fonts = fonts
-            self.location = location
-            self.hostMounts = hostMounts
-            self.clipboard = clipboard
-            self.pasteStaging = pasteStaging
-            self.catalog = catalog
-            self.powerUsage = powerUsage
             #if SWIPTERM_STORE_SCREENSHOTS && targetEnvironment(simulator)
                 state = StoreScreenshot.current == .setup ? .setup : .running
             #else
@@ -158,28 +110,18 @@ final class LinuxSystem {
     #else
         init(
             store: ContainerStore,
-            settings: AppSettings,
-            fonts: ImportedFontStore,
-            hostMounts: HostMountStore,
-            clipboard: HostClipboard,
-            pasteStaging: HostPasteStaging,
-            catalog: LinuxDistributionCatalogStore,
             powerUsage: PowerUsageStore,
-            portForwarding: PortForwardingStore
+            portForwarding: PortForwardingStore,
+            host: any HostIntegration
         ) {
             self.store = store
-            self.portForwarding = portForwarding
-            network = NetworkMonitor(store: portForwarding)
-            self.settings = settings
-            self.fonts = fonts
-            self.hostMounts = hostMounts
-            self.clipboard = clipboard
-            self.pasteStaging = pasteStaging
-            self.catalog = catalog
             self.powerUsage = powerUsage
+            self.portForwarding = portForwarding
+            self.host = host
+            network = NetworkMonitor(store: portForwarding)
             #if SWIPTERM_STORE_SCREENSHOTS && targetEnvironment(simulator)
                 state = StoreScreenshot.current == .setup ? .setup : .running
-            #else
+            #elseif canImport(UIKit)
                 isInBackground = UIApplication.shared.applicationState == .background
                 observeApplicationLifecycle()
             #endif
@@ -218,7 +160,7 @@ final class LinuxSystem {
                 let jobs = await store.load()
                 guard self.generation == generation else { return }
                 for job in jobs {
-                    let creation = ContainerCreation(job: job, name: job.metadata?.name ?? job.source!.archiveName, store: store, system: self)
+                    let creation = ContainerCreation(job: job, name: job.metadata?.name ?? job.source!.displayName, store: store, system: self)
                     store.add(creation)
                     creation.start()
                 }
@@ -273,6 +215,7 @@ final class LinuxSystem {
 
     func activate(_ container: LinuxContainer) {
         store.activate(container.id)
+        host.activeContainerDidChange()
         restart()
     }
 
@@ -282,6 +225,7 @@ final class LinuxSystem {
         portForwarding.removeAll(in: container.id)
         if wasActive {
             store.activate(store.containers.first?.id)
+            host.activeContainerDidChange()
             restart()
         }
         store.emptyTrash(after: pendingTeardown)
@@ -317,7 +261,6 @@ final class LinuxSystem {
 
     func withManagedRuntime<Result>(
         root: URL,
-        kernel: LinuxRuntime.Configuration.Kernel,
         hostname: String,
         _ body: (LinuxRuntime) async throws -> Result
     ) async throws -> Result {
@@ -327,9 +270,11 @@ final class LinuxSystem {
         #if DEBUG || SIDELOAD
             UnsandboxedPlatform.removeMemoryLimit()
         #endif
-        let configuration = LinuxRuntime.Configuration(root: root, initMode: .managed, kernel: kernel, hostname: hostname)
+        let configuration = LinuxRuntime.Configuration(root: root, initMode: .managed, kernel: ContainerKernel.swipterm.runtimeKernel, hostname: hostname)
+        let store = store
         let managed = try await LinuxRuntime.boot(configuration) { runtime in
             try await runtime.fileSystem.writeFile("/etc/hostname", contents: Data("\(hostname)\n".utf8), permissions: 0o644)
+            try await HostFetchCommand.register(on: runtime, store: store)
         }
         auxiliaryRuntime = managed
         if isSuspended {
@@ -480,9 +425,7 @@ final class LinuxSystem {
         runtime = nil
         if let current {
             store.runtimeDidStop()
-            hostMounts.runtimeDidStop()
-            clipboard.detach(from: current)
-            pasteStaging.detach(from: current)
+            host.runtimeDidStop(current)
             return (current, wasBackground)
         }
         return nil
@@ -592,47 +535,8 @@ final class LinuxSystem {
         #if DEBUG || SIDELOAD
             UnsandboxedPlatform.removeMemoryLimit()
         #endif
-        #if DEBUG || SIDELOAD
-            let commands = HostCommands(
-                system: self,
-                store: store,
-                settings: settings,
-                fonts: fonts,
-                powerUsage: powerUsage,
-                sessionManager: sessionManager,
-                location: location,
-                jit: jit,
-                hostMounts: hostMounts,
-                catalog: catalog
-            )
-        #elseif TESTFLIGHT
-            let commands = HostCommands(
-                system: self,
-                store: store,
-                settings: settings,
-                fonts: fonts,
-                powerUsage: powerUsage,
-                sessionManager: sessionManager,
-                location: location,
-                hostMounts: hostMounts,
-                catalog: catalog
-            )
-        #else
-            let commands = HostCommands(
-                system: self,
-                store: store,
-                settings: settings,
-                fonts: fonts,
-                powerUsage: powerUsage,
-                sessionManager: sessionManager,
-                hostMounts: hostMounts,
-                catalog: catalog
-            )
-        #endif
-        let savedMounts = hostMounts.savedMounts
-        let bootMounts = HostMountStore.BootState()
-        let clipboard = clipboard
-        let pasteStaging = pasteStaging
+        let hostBoot = host.prepareBoot(of: self)
+        let prepareHost = hostBoot.prepare
         let removesLegacyMetadata = store.hasLegacyGuestMetadata(container.id)
         let configuration = LinuxRuntime.Configuration(
             root: ContainerStore.rootURL(for: container.id),
@@ -653,7 +557,7 @@ final class LinuxSystem {
                     self.runtimeDidHalt(reason, generation: generation, boot: boot)
                 }
             },
-            clipboard: clipboard
+            clipboard: host.clipboard
         )
         let bootedRuntime: LinuxRuntime
         do {
@@ -663,27 +567,7 @@ final class LinuxSystem {
                         try await runtime.fileSystem.removeFile(ContainerStore.archiveMetadataPath)
                     } catch let error as LinuxError where error == .ENOENT {}
                 }
-                try HostPasteStaging.prepareHostDirectory()
-                var mountedVirtioFS = false
-                do {
-                    try await runtime.mount(HostPasteStaging.hostDirectory, at: HostPasteStaging.guestDirectory, readOnly: true)
-                    mountedVirtioFS = true
-                } catch let error as LinuxError where error == .ENODEV {
-                    try await runtime.fileSystem.createDirectory(
-                        HostPasteStaging.guestDirectory,
-                        permissions: 0o755,
-                        withIntermediateDirectories: true
-                    )
-                }
-                pasteStaging.attach(to: runtime, usesVirtioFS: mountedVirtioFS)
-                do {
-                    try await runtime.registerDevice(at: "/dev/clipboard", handler: ClipboardDevice(clipboard: clipboard))
-                } catch let error as LinuxError where error == .ENODEV {}
-                clipboard.attach(to: runtime)
-                if !savedMounts.isEmpty {
-                    await bootMounts.mount(savedMounts, on: runtime)
-                }
-                try await commands.register(on: runtime)
+                try await prepareHost(runtime)
             }
         } catch {
             releaseMachine()
@@ -696,7 +580,7 @@ final class LinuxSystem {
         if removesLegacyMetadata {
             store.didRemoveLegacyGuestMetadata(container.id)
         }
-        hostMounts.attach(bootedRuntime, state: bootMounts)
+        hostBoot.attach(bootedRuntime)
         runtime = bootedRuntime
         runtimeBoot = boot
         if isSuspended {
@@ -825,108 +709,110 @@ final class LinuxSystem {
         }
     }
 
-    private func observeApplicationLifecycle() {
-        let center = NotificationCenter.default
-        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated {
-                self.handleDidEnterBackground()
-            }
-        }
-        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated {
-                self.handleWillEnterForeground()
-            }
-        }
-        #if DEBUG || SIDELOAD || TESTFLIGHT
-            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+    #if canImport(UIKit)
+        private func observeApplicationLifecycle() {
+            let center = NotificationCenter.default
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated {
-                    self.location.reconcile()
+                    self.handleDidEnterBackground()
                 }
             }
-            location.onBackgroundKeepAliveChange = {
-                if self.location.isKeepingBackgroundAlive {
-                    if self.isSuspended {
-                        let sampleDate = self.suspendedAt
-                        self.isSuspended = false
-                        self.suspendedAt = nil
-                        self.runtime?.resume()
-                        self.auxiliaryRuntime?.resume()
-                        if let sampleDate {
-                            self.enqueuePowerUsageFlush(isBackground: true, at: sampleDate)
-                        }
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    self.handleWillEnterForeground()
+                }
+            }
+            #if DEBUG || SIDELOAD || TESTFLIGHT
+                center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+                    MainActor.assumeIsolated {
+                        self.location.reconcile()
                     }
-                } else if self.isInBackground, self.backgroundTaskID == .invalid {
-                    self.suspendRuntimeIfNeeded()
                 }
-            }
-        #endif
-    }
-
-    private func handleDidEnterBackground() {
-        #if DEBUG || SIDELOAD
-            UnsandboxedPlatform.removeMemoryLimit()
-        #endif
-        let wasInBackground = isInBackground
-        isInBackground = true
-        enqueuePowerUsageFlush(isBackground: wasInBackground)
-        guard backgroundTaskID == .invalid else { return }
-        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "Swipterm.LinuxRuntime") {
-            MainActor.assumeIsolated {
-                #if DEBUG || SIDELOAD || TESTFLIGHT
-                    if !self.location.isKeepingBackgroundAlive {
+                location.onBackgroundKeepAliveChange = {
+                    if self.location.isKeepingBackgroundAlive {
+                        if self.isSuspended {
+                            let sampleDate = self.suspendedAt
+                            self.isSuspended = false
+                            self.suspendedAt = nil
+                            self.runtime?.resume()
+                            self.auxiliaryRuntime?.resume()
+                            if let sampleDate {
+                                self.enqueuePowerUsageFlush(isBackground: true, at: sampleDate)
+                            }
+                        }
+                    } else if self.isInBackground, self.backgroundTaskID == .invalid {
                         self.suspendRuntimeIfNeeded()
                     }
-                #else
-                    self.suspendRuntimeIfNeeded()
-                #endif
-                self.endBackgroundTaskIfNeeded()
+                }
+            #endif
+        }
+
+        private func handleDidEnterBackground() {
+            #if DEBUG || SIDELOAD
+                UnsandboxedPlatform.removeMemoryLimit()
+            #endif
+            let wasInBackground = isInBackground
+            isInBackground = true
+            enqueuePowerUsageFlush(isBackground: wasInBackground)
+            guard backgroundTaskID == .invalid else { return }
+            backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "Swipterm.LinuxRuntime") {
+                MainActor.assumeIsolated {
+                    #if DEBUG || SIDELOAD || TESTFLIGHT
+                        if !self.location.isKeepingBackgroundAlive {
+                            self.suspendRuntimeIfNeeded()
+                        }
+                    #else
+                        self.suspendRuntimeIfNeeded()
+                    #endif
+                    self.endBackgroundTaskIfNeeded()
+                }
+            }
+            #if DEBUG || SIDELOAD || TESTFLIGHT
+                if backgroundTaskID == .invalid, !location.isKeepingBackgroundAlive {
+                    suspendRuntimeIfNeeded()
+                }
+            #else
+                if backgroundTaskID == .invalid {
+                    suspendRuntimeIfNeeded()
+                }
+            #endif
+        }
+
+        private func handleWillEnterForeground() {
+            #if DEBUG || SIDELOAD
+                UnsandboxedPlatform.removeMemoryLimit()
+            #endif
+            let wasInBackground = isInBackground
+            isInBackground = false
+            endBackgroundTaskIfNeeded()
+            var flushDate = Date()
+            if isSuspended {
+                if let suspendedAt {
+                    flushDate = suspendedAt
+                }
+                isSuspended = false
+                suspendedAt = nil
+                runtime?.resume()
+                auxiliaryRuntime?.resume()
+            }
+            if wasInBackground {
+                enqueuePowerUsageFlush(isBackground: true, at: flushDate)
             }
         }
-        #if DEBUG || SIDELOAD || TESTFLIGHT
-            if backgroundTaskID == .invalid, !location.isKeepingBackgroundAlive {
-                suspendRuntimeIfNeeded()
-            }
-        #else
-            if backgroundTaskID == .invalid {
-                suspendRuntimeIfNeeded()
-            }
-        #endif
-    }
 
-    private func handleWillEnterForeground() {
-        #if DEBUG || SIDELOAD
-            UnsandboxedPlatform.removeMemoryLimit()
-        #endif
-        let wasInBackground = isInBackground
-        isInBackground = false
-        endBackgroundTaskIfNeeded()
-        var flushDate = Date()
-        if isSuspended {
-            if let suspendedAt {
-                flushDate = suspendedAt
-            }
-            isSuspended = false
-            suspendedAt = nil
-            runtime?.resume()
-            auxiliaryRuntime?.resume()
+        private func suspendRuntimeIfNeeded() {
+            guard !isSuspended else { return }
+            isSuspended = true
+            suspendedAt = Date()
+            runtime?.suspend()
+            auxiliaryRuntime?.suspend()
         }
-        if wasInBackground {
-            enqueuePowerUsageFlush(isBackground: true, at: flushDate)
+
+        private func endBackgroundTaskIfNeeded() {
+            guard backgroundTaskID != .invalid else { return }
+            let id = backgroundTaskID
+            backgroundTaskID = .invalid
+            UIApplication.shared.endBackgroundTask(id)
         }
-    }
-
-    private func suspendRuntimeIfNeeded() {
-        guard !isSuspended else { return }
-        isSuspended = true
-        suspendedAt = Date()
-        runtime?.suspend()
-        auxiliaryRuntime?.suspend()
-    }
-
-    private func endBackgroundTaskIfNeeded() {
-        guard backgroundTaskID != .invalid else { return }
-        let id = backgroundTaskID
-        backgroundTaskID = .invalid
-        UIApplication.shared.endBackgroundTask(id)
-    }
+    #endif
 }

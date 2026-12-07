@@ -21,7 +21,6 @@ final class AppServices {
     init() {
         let database = AppDatabase.open()
         let preferences = PreferenceStore(database: database)
-        let clipboard = HostClipboard()
         settings = AppSettings(store: preferences)
         #if DEBUG || SIDELOAD || TESTFLIGHT
             location = HostLocation(settings: settings)
@@ -34,8 +33,10 @@ final class AppServices {
         #if DEBUG || SIDELOAD
             jit = SwiptJIT(store: preferences)
         #endif
+        let clipboard = HostClipboard()
+        let host: AppHostIntegration
         #if DEBUG || SIDELOAD
-            system = LinuxSystem(
+            host = AppHostIntegration(
                 store: containers,
                 settings: settings,
                 fonts: fonts,
@@ -45,11 +46,11 @@ final class AppServices {
                 clipboard: clipboard,
                 pasteStaging: pasteStaging,
                 catalog: catalog,
-                powerUsage: powerUsage,
-                portForwarding: portForwarding
+                powerUsage: powerUsage
             )
+            system = LinuxSystem(store: containers, location: location, powerUsage: powerUsage, portForwarding: portForwarding, host: host)
         #elseif TESTFLIGHT
-            system = LinuxSystem(
+            host = AppHostIntegration(
                 store: containers,
                 settings: settings,
                 fonts: fonts,
@@ -58,11 +59,11 @@ final class AppServices {
                 clipboard: clipboard,
                 pasteStaging: pasteStaging,
                 catalog: catalog,
-                powerUsage: powerUsage,
-                portForwarding: portForwarding
+                powerUsage: powerUsage
             )
+            system = LinuxSystem(store: containers, location: location, powerUsage: powerUsage, portForwarding: portForwarding, host: host)
         #else
-            system = LinuxSystem(
+            host = AppHostIntegration(
                 store: containers,
                 settings: settings,
                 fonts: fonts,
@@ -70,12 +71,12 @@ final class AppServices {
                 clipboard: clipboard,
                 pasteStaging: pasteStaging,
                 catalog: catalog,
-                powerUsage: powerUsage,
-                portForwarding: portForwarding
+                powerUsage: powerUsage
             )
+            system = LinuxSystem(store: containers, powerUsage: powerUsage, portForwarding: portForwarding, host: host)
         #endif
         let sessionManager = TerminalSessionManager(services: self)
         self.sessionManager = sessionManager
-        system.sessionManager = sessionManager
+        host.sessionManager = sessionManager
     }
 }

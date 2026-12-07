@@ -10,7 +10,6 @@ nonisolated struct KernelPackage: Sendable {
 }
 
 nonisolated enum KernelBootstrapError: LocalizedError {
-    case unknownRelease
     case missingReleaseField(String)
     case kernelUnavailable(String)
     case invalidIndex(URL)
@@ -18,8 +17,6 @@ nonisolated enum KernelBootstrapError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unknownRelease:
-            String(localized: "The image has no os-release.")
         case let .missingReleaseField(name):
             String(localized: "The image’s os-release has no \(name).")
         case let .kernelUnavailable(distribution):
@@ -46,40 +43,23 @@ nonisolated struct KernelBootstrap: Sendable {
     let distribution: LinuxDistribution
     let release: OSRelease
 
-    private var root: String {
-        switch distribution {
-        case .alma: "https://repo.almalinux.org/almalinux"
-        case .alpine: "https://dl-cdn.alpinelinux.org/alpine"
-        case .arch: "https://ca.us.mirror.archlinuxarm.org"
-        case .centos: "https://mirror.stream.centos.org"
-        case .debian: "https://deb.debian.org/debian"
-        case .devuan: "https://pkgmaster.devuan.org/merged"
-        case .fedora: "https://dl.fedoraproject.org/pub/fedora/linux"
-        case .kali: "https://kali.download/kali"
-        case .openEuler: "https://repo.openeuler.org"
-        case .openSUSE: "https://download.opensuse.org"
-        case .oracle: "https://yum.oracle.com/repo/OracleLinux"
-        case .rocky: "https://dl.rockylinux.org/pub/rocky"
-        case .ubuntu: "https://ports.ubuntu.com/ubuntu-ports"
-        case .void: "https://repo-default.voidlinux.org"
-        }
-    }
-
-    @concurrent func packages(fetch: Fetch) async throws -> [KernelPackage] {
+    @concurrent func packages(in builder: LinuxRootImageBuilder, fetch: Fetch) async throws -> [KernelPackage] {
         switch distribution {
         case .debian:
             let codename = try release.field(\.versionCodename, "VERSION_CODENAME")
             return try await apt([
-                AptSource(base: root, suite: codename),
+                AptSource(base: "https://deb.debian.org/debian", suite: codename),
                 AptSource(base: "https://deb.debian.org/debian-security", suite: "\(codename)-security", optional: true),
             ], metas: ["linux-image-cloud-arm64"], fetch: fetch)
         case .devuan:
+            let root = "https://pkgmaster.devuan.org/merged"
             let codename = try release.field(\.versionCodename, "VERSION_CODENAME")
             return try await apt([
                 AptSource(base: root, suite: codename),
                 AptSource(base: root, suite: "\(codename)-security", optional: true),
             ], metas: ["linux-image-cloud-arm64"], fetch: fetch)
         case .ubuntu:
+            let root = "https://ports.ubuntu.com/ubuntu-ports"
             let codename = try release.field(\.versionCodename, "VERSION_CODENAME")
             return try await apt([
                 AptSource(base: root, suite: codename),
@@ -87,14 +67,28 @@ nonisolated struct KernelBootstrap: Sendable {
                 AptSource(base: root, suite: "\(codename)-security", optional: true),
             ], metas: ["linux-image-virtual"], fetch: fetch)
         case .kali:
-            return try await apt([AptSource(base: root, suite: "kali-rolling")], metas: [
+            return try await apt([AptSource(base: "https://kali.download/kali", suite: "kali-rolling")], metas: [
                 "linux-image-cloud-arm64", "linux-image-arm64",
             ], fetch: fetch)
-        case .alma, .rocky:
-            return try await rpm(["\(root)/\(release.field(\.majorVersion, "VERSION_ID"))/BaseOS/aarch64/os/"], kernels: [["kernel-core", "kernel-modules-core"]], fetch: fetch)
+        case .parrot:
+            let root = "https://deb.parrot.sh/parrot"
+            let codename = try release.field(\.versionCodename, "VERSION_CODENAME")
+            return try await apt([
+                AptSource(base: root, suite: codename),
+                AptSource(base: root, suite: "\(codename)-updates", optional: true),
+                AptSource(base: root, suite: "\(codename)-security", optional: true),
+            ], metas: ["linux-image-cloud-arm64"], fetch: fetch)
+        case .alma:
+            let major = try release.field(\.majorVersion, "VERSION_ID")
+            return try await rpm(["https://repo.almalinux.org/almalinux/\(major)/BaseOS/aarch64/os/"], kernels: [["kernel-core", "kernel-modules-core"]], fetch: fetch)
+        case .rocky:
+            let major = try release.field(\.majorVersion, "VERSION_ID")
+            return try await rpm(["https://dl.rockylinux.org/pub/rocky/\(major)/BaseOS/aarch64/os/"], kernels: [["kernel-core", "kernel-modules-core"]], fetch: fetch)
         case .centos:
-            return try await rpm(["\(root)/\(release.field(\.majorVersion, "VERSION_ID"))-stream/BaseOS/aarch64/os/"], kernels: [["kernel-core", "kernel-modules-core"]], fetch: fetch)
+            let major = try release.field(\.majorVersion, "VERSION_ID")
+            return try await rpm(["https://mirror.stream.centos.org/\(major)-stream/BaseOS/aarch64/os/"], kernels: [["kernel-core", "kernel-modules-core"]], fetch: fetch)
         case .fedora:
+            let root = "https://dl.fedoraproject.org/pub/fedora/linux"
             let version = try release.field(\.versionID, "VERSION_ID")
             return try await rpm(
                 ["\(root)/releases/\(version)/Everything/aarch64/os/", "\(root)/updates/\(version)/Everything/aarch64/"],
@@ -104,14 +98,17 @@ nonisolated struct KernelBootstrap: Sendable {
             )
         case .oracle:
             let major = try release.field(\.majorVersion, "VERSION_ID")
-            if major == "9" {
-                return try await rpm(["\(root)/OL9/baseos/latest/aarch64/"], kernels: [["kernel-core", "kernel-modules-core"]], fetch: fetch)
-            }
-            return try await rpm(["\(root)/OL\(major)/UEKR8/aarch64/"], kernels: [["kernel-uek-core", "kernel-uek-modules-core"]], fetch: fetch)
-        case .openEuler:
-            let directory = try "\(root)/openEuler-\(release.openEulerRelease)"
-            return try await rpm(["\(directory)/OS/aarch64/", "\(directory)/update/aarch64/"], optional: 1, kernels: [["kernel"]], fetch: fetch)
+            return try await rpm(
+                ["https://yum.oracle.com/repo/OracleLinux/OL\(major)/UEKR8/aarch64/"],
+                kernels: [["kernel-uek-core", "kernel-uek-modules-core"]],
+                fetch: fetch
+            )
+        case .azure:
+            let version = try release.field(\.versionID, "VERSION_ID")
+            let product = release.id == "mariner" ? "cbl-mariner" : "azurelinux"
+            return try await rpm(["https://packages.microsoft.com/\(product)/\(version)/prod/base/aarch64/"], kernels: [["kernel"]], fetch: fetch)
         case .openSUSE:
+            let root = "https://download.opensuse.org"
             let repository = try release.isTumbleweed
                 ? "\(root)/ports/aarch64/tumbleweed/repo/oss/"
                 : "\(root)/distribution/leap/\(release.field(\.versionID, "VERSION_ID"))/repo/oss/aarch64/"
@@ -119,28 +116,33 @@ nonisolated struct KernelBootstrap: Sendable {
         case .alpine:
             let version = try release.field(\.versionID, "VERSION_ID")
             let branch = version.contains("_") ? "edge" : "v" + version.split(separator: ".").prefix(2).joined(separator: ".")
-            return try await apk("\(root)/\(branch)/main", name: "linux-virt", fetch: fetch)
+            return try await apk("https://dl-cdn.alpinelinux.org/alpine/\(branch)/main", name: "linux-virt", fetch: fetch)
         case .arch:
-            return try await pacman("\(root)/aarch64/core", name: "linux-aarch64", fetch: fetch)
+            return try await pacman("https://ca.us.mirror.archlinuxarm.org/aarch64/core", name: "linux-aarch64", fetch: fetch)
         case .void:
-            return try await xbps("\(root)/current/aarch64", meta: "linux", fetch: fetch)
+            let architecture = try (Self.xbpsDatabase(in: builder)["base-files"] as! [String: Any])["architecture"] as! String
+            return try await xbps("https://repo-default.voidlinux.org/current/aarch64", architecture: architecture, meta: "linux", fetch: fetch)
+        case .alt, .amazon, .aosc, .artix, .chimera, .gentoo, .mageia, .nixos, .openMandriva, .openWrt, .rhel, .slackware, .sles:
+            throw KernelBootstrapError.kernelUnavailable(distribution.displayName)
         }
     }
 
     @concurrent func register(_ installed: [Installed], in builder: LinuxRootImageBuilder) async throws {
         switch distribution {
-        case .debian, .devuan, .kali, .ubuntu:
+        case .debian, .devuan, .kali, .parrot, .ubuntu:
             try registerDpkg(installed, in: builder)
-        case .alma, .centos, .fedora, .openEuler, .openSUSE, .oracle, .rocky:
-            for item in installed {
-                try builder.write(Data(contentsOf: item.file, options: .alwaysMapped), to: "\(Self.stagingDirectory)/\(item.file.lastPathComponent)")
-            }
         case .alpine:
             try registerAPK(installed, in: builder)
         case .arch:
             try registerPacman(installed, in: builder)
         case .void:
             try registerXBPS(installed, in: builder)
+        case .alma, .azure, .centos, .fedora, .openSUSE, .oracle, .rocky:
+            for item in installed {
+                try await builder.write(contentsOf: item.file, to: "\(Self.stagingDirectory)/\(item.file.lastPathComponent)")
+            }
+        case .alt, .amazon, .aosc, .artix, .chimera, .gentoo, .mageia, .nixos, .openMandriva, .openWrt, .rhel, .slackware, .sles:
+            break
         }
         try builder.write(Data(), to: "\(Self.stagingDirectory)/registered")
     }
@@ -189,7 +191,8 @@ nonisolated struct KernelBootstrap: Sendable {
             } catch let error as HTTPStatusError where error.statusCode == 404 && source.optional {
                 continue
             }
-            guard let index = try Self.aptIndex(in: String(decoding: Data(contentsOf: releaseFile), as: UTF8.self)) else {
+            let releaseText = try String(decoding: Data(contentsOf: releaseFile), as: UTF8.self)
+            guard let index = Self.aptIndex(in: releaseText) else {
                 throw KernelBootstrapError.invalidIndex(URL(string: "\(dists)/Release")!)
             }
             let file = try await fetch(URL(string: "\(dists)/\(index)")!)
@@ -244,7 +247,7 @@ nonisolated struct KernelBootstrap: Sendable {
                 paths.insert(String(fields[2]))
             }
         }
-        return ["main/binary-arm64/Packages.xz", "main/binary-arm64/Packages.gz", "main/binary-arm64/Packages"].first(where: paths.contains)
+        return ["Packages.xz", "Packages.gz", "Packages"].map { "main/binary-arm64/\($0)" }.first(where: paths.contains)
     }
 
     private static func scanAptIndex(_ file: URL, base: String, metas: Set<String>, _ body: (AptStanza) -> Void) throws {
@@ -455,7 +458,7 @@ nonisolated struct KernelBootstrap: Sendable {
         let databaseURL = URL(string: "\(repository)/core.db")!
         let file = try await fetch(databaseURL)
         let reader = try LinuxArchiveReader(contentsOf: file)
-        while let path = try reader.next() {
+        while let path = try reader.next()?.name {
             guard path.hasPrefix("\(name)-"), path.hasSuffix("/desc") else { continue }
             let desc = try Self.pacmanSections(String(decoding: reader.readToEnd(), as: UTF8.self))
             guard desc["NAME"]?.first == name else { continue }
@@ -488,8 +491,8 @@ nonisolated struct KernelBootstrap: Sendable {
         return sections
     }
 
-    private func xbps(_ repository: String, meta: String, fetch: Fetch) async throws -> [KernelPackage] {
-        let indexURL = URL(string: "\(repository)/aarch64-repodata")!
+    private func xbps(_ repository: String, architecture: String, meta: String, fetch: Fetch) async throws -> [KernelPackage] {
+        let indexURL = URL(string: "\(repository)/\(architecture)-repodata")!
         let file = try await fetch(indexURL)
         guard let index = try Self.archiveFile(named: "index.plist", in: file) else {
             throw KernelBootstrapError.invalidIndex(indexURL)
@@ -505,7 +508,7 @@ nonisolated struct KernelBootstrap: Sendable {
             throw KernelBootstrapError.kernelUnavailable(distribution.displayName)
         }
         return try [(meta, metaEntry, false), (kernel, kernelEntry, true)].map { name, entry, isDependency in
-            guard let pkgver = entry["pkgver"] as? String, let url = URL(string: "\(repository)/\(pkgver).aarch64.xbps") else {
+            guard let pkgver = entry["pkgver"] as? String, let url = URL(string: "\(repository)/\(pkgver).\(architecture).xbps") else {
                 throw KernelBootstrapError.invalidIndex(indexURL)
             }
             return try KernelPackage(
@@ -526,12 +529,12 @@ nonisolated struct KernelBootstrap: Sendable {
         var plist = Data("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>".utf8)
         plist.append(index[start.upperBound ..< end.lowerBound])
         plist.append(Data("\n</dict>\n</plist>\n".utf8))
-        return try PropertyListSerialization.propertyList(from: plist, format: nil) as! [String: Any]
+        return try PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any]
     }
 
     private static func archiveFile(named name: String, in file: URL) throws -> Data? {
         let reader = try LinuxArchiveReader(contentsOf: file)
-        while let path = try reader.next() {
+        while let path = try reader.next()?.name {
             if path == name || path == "./\(name)" {
                 return try reader.readToEnd()
             }
@@ -541,6 +544,7 @@ nonisolated struct KernelBootstrap: Sendable {
 
     private func registerDpkg(_ installed: [Installed], in builder: LinuxRootImageBuilder) throws {
         var status = try String(decoding: builder.contents(of: "/var/lib/dpkg/status")!, as: UTF8.self)
+        var states = try builder.contents(of: "/var/lib/apt/extended_states").map { String(decoding: $0, as: UTF8.self) } ?? ""
         for item in installed {
             let metadata = item.contents.metadata
             guard let controlData = metadata["control"] else {
@@ -563,6 +567,12 @@ nonisolated struct KernelBootstrap: Sendable {
                 status = status.trimmingCharacters(in: .newlines) + "\n\n"
             }
             status += control + "\n"
+            if item.package.isDependency {
+                if !states.isEmpty {
+                    states = states.trimmingCharacters(in: .newlines) + "\n\n"
+                }
+                states += "Package: \(name)\nArchitecture: \(architecture)\nAuto-Installed: 1\n"
+            }
 
             let infoName = fields["Multi-Arch"] == "same" ? "\(name):\(architecture)" : name
             let info = "/var/lib/dpkg/info/\(infoName)"
@@ -574,6 +584,7 @@ nonisolated struct KernelBootstrap: Sendable {
             }
         }
         try builder.write(Data(status.utf8), to: "/var/lib/dpkg/status")
+        try builder.write(Data(states.utf8), to: "/var/lib/apt/extended_states")
     }
 
     private static func controlFields(_ control: String) -> [String: String] {
@@ -701,8 +712,7 @@ nonisolated struct KernelBootstrap: Sendable {
     }
 
     private func registerXBPS(_ installed: [Installed], in builder: LinuxRootImageBuilder) throws {
-        let databasePath = "/var/db/xbps/pkgdb-0.38.plist"
-        var database = try PropertyListSerialization.propertyList(from: builder.contents(of: databasePath)!, format: nil) as! [String: Any]
+        var database = try Self.xbpsDatabase(in: builder)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
@@ -716,7 +726,7 @@ nonisolated struct KernelBootstrap: Sendable {
             }
             let name = item.package.name
             entry["pkgname"] = name
-            entry["repository"] = "\(root)/current/aarch64"
+            entry["repository"] = String(item.package.url.deletingLastPathComponent().absoluteString.dropLast())
             entry["install-date"] = installDate
             entry["state"] = "installed"
             if item.package.isDependency {
@@ -739,8 +749,14 @@ nonisolated struct KernelBootstrap: Sendable {
         }
         try builder.write(
             PropertyListSerialization.data(fromPropertyList: database, format: .xml, options: 0),
-            to: databasePath
+            to: Self.xbpsDatabasePath
         )
+    }
+
+    private static let xbpsDatabasePath = "/var/db/xbps/pkgdb-0.38.plist"
+
+    private static func xbpsDatabase(in builder: LinuxRootImageBuilder) throws -> [String: Any] {
+        try PropertyListSerialization.propertyList(from: builder.contents(of: xbpsDatabasePath)!, format: nil) as! [String: Any]
     }
 }
 
@@ -750,16 +766,6 @@ private nonisolated extension OSRelease {
             throw KernelBootstrapError.missingReleaseField(name)
         }
         return value
-    }
-
-    var openEulerRelease: String {
-        get throws {
-            let versionID = try field(\.versionID, "VERSION_ID")
-            guard let version, let open = version.firstIndex(of: "("), let close = version.lastIndex(of: ")"), open < close else {
-                return versionID
-            }
-            return "\(versionID)-\(version[version.index(after: open) ..< close])"
-        }
     }
 }
 

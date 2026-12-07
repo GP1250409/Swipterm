@@ -40,6 +40,7 @@ enum AppDatabase {
         migrator.registerMigration("0.1.0", migrate: createTables)
         migrator.registerMigration("0.1.1", migrate: createContainerTables)
         migrator.registerMigration("0.1.2", migrate: createHostMountTables)
+        migrator.registerMigration("0.1.3", migrate: migrateCatalogJobSources)
         return migrator
     }()
 
@@ -92,5 +93,26 @@ enum AppDatabase {
             t.column("bookmark", .blob)
             t.column("isReadOnly", .boolean).notNull()
         }
+    }
+
+    private nonisolated static func migrateCatalogJobSources(_ db: Database) throws {
+        for row in try Row.fetchAll(db, sql: "SELECT id, source FROM container_jobs WHERE source IS NOT NULL") {
+            let source: String = row["source"]
+            guard let migrated = try legacyCatalogSource(JSONSerialization.jsonObject(with: Data(source.utf8))) else { continue }
+            try db.execute(
+                sql: "UPDATE container_jobs SET source = ? WHERE id = ?",
+                arguments: [String(decoding: JSONSerialization.data(withJSONObject: migrated), as: UTF8.self), row["id"] as String]
+            )
+        }
+    }
+
+    nonisolated static func legacyCatalogSource(_ source: Any) -> [String: Any]? {
+        guard let release = ((source as? [String: Any])?["catalog"] as? [String: Any])?["_0"] as? [String: Any],
+              let path = release["artifactPath"] as? String
+        else {
+            return nil
+        }
+        let server = release["distribution"] as! String == "void" ? "https://repo-fastly.voidlinux.org" : "https://images.linuxcontainers.org"
+        return ["remoteArchive": ["_0": URL(string: server)!.appendingPathComponent(path, isDirectory: false).absoluteString]]
     }
 }

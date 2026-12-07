@@ -124,90 +124,6 @@ nonisolated struct HostCommands: Sendable {
     #endif
     private static let completionUsage = commandUsage("completion")
 
-    private static let bashCompletionScript = #"""
-    _swipterm() {
-        local IFS=$'\n'
-        local args=()
-        local i
-        for ((i = 1; i <= COMP_CWORD; i++)); do
-            args+=("${COMP_WORDS[i]-}")
-        done
-        if [[ "${COMP_WORDS[COMP_CWORD]-}" == "=" ]]; then
-            args[${#args[@]}-1]=""
-        elif [[ $COMP_CWORD -ge 2 && "${COMP_WORDS[COMP_CWORD-1]-}" == "=" ]]; then
-            unset 'args[${#args[@]}-2]'
-        fi
-        COMPREPLY=($(swipterm __complete -- "${args[@]}" 2>/dev/null))
-    }
-    complete -F _swipterm swipterm
-    """# + "\n"
-
-    private static let bashProfileHook = #"""
-    if [ -n "${BASH_VERSION:-}" ]; then
-        case $- in
-        *i*) [ -r /usr/share/bash-completion/completions/swipterm ] && . /usr/share/bash-completion/completions/swipterm ;;
-        esac
-    fi
-    """# + "\n"
-
-    private static let zshCompletionScript = #"""
-    #compdef swipterm
-
-    _swipterm() {
-        local -a completions
-        local line val desc
-        for line in "${(@f)$(swipterm __complete --descriptions -- "${(@)words[2,CURRENT]}" 2>/dev/null)}"; do
-            [[ -n "$line" ]] || continue
-            val="${line%%$'\t'*}"
-            desc="${line#*$'\t'}"
-            val="${val//:/\\:}"
-            if [[ "$line" == *$'\t'* && -n "$desc" ]]; then
-                completions+=("${val}:${desc}")
-            else
-                completions+=("$val")
-            fi
-        done
-        _describe 'swipterm' completions
-    }
-
-    if [[ "$funcstack[1]" == "_swipterm" ]]; then
-        _swipterm "$@"
-    else
-        compdef _swipterm swipterm
-    fi
-    """# + "\n"
-
-    private static let zshLoginHook = "[[ -o interactive ]] && (( ! $+functions[compdef] )) && autoload -Uz compinit && compinit -C"
-
-    private static let fishCompletionScript = #"""
-    function __swipterm_complete
-        set -l tokens (commandline -opc)
-        set -l current (commandline -ct)
-        set -e tokens[1]
-        swipterm __complete --descriptions -- $tokens "$current" 2>/dev/null
-    end
-
-    complete -c swipterm -f -a '(__swipterm_complete)'
-    """# + "\n"
-
-    private static let nushellCompletionScript = #"""
-    def "nu-complete swipterm" [context: string] {
-        let trimmed = ($context | str trim)
-        let parts = if ($trimmed | is-empty) { [] } else { $trimmed | split row -r '\s+' | skip 1 }
-        let args = if ($context =~ '\s$') { $parts | append "" } else { $parts }
-        ^swipterm __complete --descriptions -- ...$args
-        | lines
-        | where ($it | is-not-empty)
-        | each {|line|
-            $line | split column "\t" value description | first
-        }
-    }
-
-    export extern swipterm [
-        ...args: string@"nu-complete swipterm"
-    ]
-    """# + "\n"
-
     static func usage(_ synopsis: String, _ sections: [(title: String, rows: [(syntax: String, description: String)])]) -> String {
         let width = sections.flatMap(\.rows).map(\.syntax.count).max()! + 2
         var text = "usage: \(synopsis)\n"
@@ -259,47 +175,8 @@ nonisolated struct HostCommands: Sendable {
                 try await handleOpen(invocation, arguments: invocation.arguments[...], commandName: name, strictHelp: false)
             }
         }
-        try await Self.installShellCompletions(on: runtime.fileSystem)
-    }
-
-    private static func installShellCompletions(on fileSystem: LinuxFileSystem) async throws {
-        let files: [(directory: String, path: String, contents: String)] = [
-            ("/usr/share/bash-completion/completions", "/usr/share/bash-completion/completions/swipterm", bashCompletionScript),
-            ("/etc/profile.d", "/etc/profile.d/zz-swipterm-completion.sh", bashProfileHook),
-            ("/usr/local/share/zsh/site-functions", "/usr/local/share/zsh/site-functions/_swipterm", zshCompletionScript),
-            ("/etc/fish/completions", "/etc/fish/completions/swipterm.fish", fishCompletionScript),
-            ("/usr/share/nushell/vendor/autoload", "/usr/share/nushell/vendor/autoload/swipterm.nu", nushellCompletionScript),
-        ]
-        for file in files {
-            try await fileSystem.createDirectory(file.directory, withIntermediateDirectories: true)
-            try await fileSystem.writeFile(file.path, contents: Data(file.contents.utf8))
-        }
-        func fileType(at path: String) async throws -> LinuxFileType? {
-            do {
-                return try await fileSystem.stat(path)
-            } catch let error as LinuxError where error == .ENOENT {
-                return nil
-            }
-        }
-        let zloginPath: String
-        if try await fileType(at: "/etc/zsh") == .directory {
-            zloginPath = "/etc/zsh/zlogin"
-        } else if try await [fileType(at: "/bin/zsh"), fileType(at: "/usr/bin/zsh")].contains(where: { $0 != nil }) {
-            zloginPath = "/etc/zlogin"
-        } else {
-            return
-        }
-        let existing: String
-        do {
-            existing = try await String(decoding: fileSystem.contents(of: zloginPath), as: UTF8.self)
-        } catch let error as LinuxError where error == .ENOENT {
-            existing = ""
-        }
-        if !existing.contains(zshLoginHook) {
-            let separator = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
-            let updated = existing + separator + zshLoginHook + "\n"
-            try await fileSystem.writeFile(zloginPath, contents: Data(updated.utf8))
-        }
+        try await HostFetchCommand.register(on: runtime, store: store)
+        try await ShellCompletion.install(on: runtime.fileSystem)
     }
 
     private func handleSwipterm(_ invocation: HostCommandInvocation) async throws -> Int32 {
@@ -458,16 +335,16 @@ nonisolated struct HostCommands: Sendable {
             try await invocation.standardOutput.write(Data(completionUsage.utf8))
             return 0
         case "bash":
-            try await invocation.standardOutput.write(Data(bashCompletionScript.utf8))
+            try await invocation.standardOutput.write(Data(ShellCompletion.bashScript.utf8))
             return 0
         case "zsh":
-            try await invocation.standardOutput.write(Data(zshCompletionScript.utf8))
+            try await invocation.standardOutput.write(Data(ShellCompletion.zshScript.utf8))
             return 0
         case "fish":
-            try await invocation.standardOutput.write(Data(fishCompletionScript.utf8))
+            try await invocation.standardOutput.write(Data(ShellCompletion.fishScript.utf8))
             return 0
         case "nushell", "nu":
-            try await invocation.standardOutput.write(Data(nushellCompletionScript.utf8))
+            try await invocation.standardOutput.write(Data(ShellCompletion.nushellScript.utf8))
             return 0
         default:
             try await invocation.standardError.write(Data("swipterm completion: unsupported shell: \(target)\n\(completionUsage)".utf8))

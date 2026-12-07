@@ -11,6 +11,7 @@ final class ContainerCreation: Identifiable {
                 case catalog(LinuxReleaseImage)
                 case localArchive(URL)
                 case remoteArchive(URL)
+                case image(OCIReference)
             }
 
             let source: Source
@@ -32,15 +33,18 @@ final class ContainerCreation: Identifiable {
             case catalog(LinuxReleaseImage)
             case remoteArchive(URL)
             case localArchive(bookmark: Data, name: String)
+            case image(OCIReference)
 
-            var archiveName: String {
+            var displayName: String {
                 switch self {
                 case let .catalog(release):
-                    release.archiveURL.lastPathComponent
+                    release.displayTitle
                 case let .remoteArchive(url):
                     url.lastPathComponent
                 case let .localArchive(_, name):
                     name
+                case let .image(reference):
+                    reference.description
                 }
             }
         }
@@ -79,6 +83,29 @@ final class ContainerCreation: Identifiable {
         }
     }
 
+    private nonisolated enum RootContent {
+        case archive(URL)
+        case imageArchive(URL)
+        case layers([LinuxRootLayer])
+
+        @concurrent
+        static func classify(_ archive: URL) async throws -> Self {
+            let reader = try LinuxArchiveReader(contentsOf: archive)
+            while let entry = try reader.next() {
+                try Task.checkCancellation()
+                let components = entry.name.split(separator: "/").filter { $0 != "." }
+                guard let first = components.first else { continue }
+                if components.count == 1, entry.type != .directory, ["oci-layout", "index.json", "manifest.json"].contains(first) {
+                    return .imageArchive(archive)
+                }
+                if ["bin", "etc", "sbin", "usr", "var"].contains(first) {
+                    return .archive(archive)
+                }
+            }
+            return .archive(archive)
+        }
+    }
+
     private static let outputDrainTimeout: TimeInterval = 1
 
     let id: String
@@ -88,7 +115,7 @@ final class ContainerCreation: Identifiable {
     private(set) var attempt = 0
     private(set) var console = ConsoleBuffer()
 
-    @PerceptionIgnored private let job: Job
+    @PerceptionIgnored private var job: Job
     @PerceptionIgnored private let store: ContainerStore
     @PerceptionIgnored private let system: LinuxSystem
     @PerceptionIgnored private var task: Task<Void, Never>?
@@ -117,6 +144,8 @@ final class ContainerCreation: Identifiable {
                 release = catalogRelease
             case let .remoteArchive(url):
                 source = .remoteArchive(url)
+            case let .image(reference):
+                source = .image(reference)
             case let .localArchive(url):
                 source = try .localArchive(
                     bookmark: url.withSecurityScopedAccess { try url.bookmarkData(options: .minimalBookmark) },
@@ -222,6 +251,7 @@ final class ContainerCreation: Identifiable {
             }
             let installed = store.job(id)!
             store.install(installed)
+            job = Job(id: id, source: nil, metadata: installed.metadata)
             metadata = installed.metadata!
         } else {
             metadata = job.metadata!
@@ -235,39 +265,76 @@ final class ContainerCreation: Identifiable {
     private func buildImage(from source: Job.Source, at imageURL: URL, console: ConsoleBuffer) async throws {
         let directory = imageURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let archiveURL = directory.appendingPathComponent("archive" + Self.archiveExtension(of: source.archiveName))
-        if !FileManager.default.fileExists(atPath: archiveURL.path) {
-            try await fetchArchive(source, to: archiveURL, console: console)
-            try Task.checkCancellation()
+        let content: RootContent
+        switch source {
+        case let .catalog(release):
+            switch release.payload {
+            case let .archive(url):
+                content = try await fetchArchive(named: url.lastPathComponent, into: directory) { destination in
+                    console.appendStep(String(localized: "Downloading Image"))
+                    try await self.download(url, to: destination, name: url.host!, console: console)
+                }
+            case let .image(reference):
+                content = try await .layers(pullImage(reference, into: directory, console: console))
+            }
+        case let .remoteArchive(url):
+            content = try await fetchArchive(named: url.lastPathComponent, into: directory) { destination in
+                console.appendStep(String(localized: "Downloading Archive"))
+                try await self.download(url, to: destination, name: url.host!, console: console)
+            }
+        case let .localArchive(bookmark, name):
+            content = try await fetchArchive(named: name, into: directory) { destination in
+                console.appendStep(String(localized: "Copying Archive"))
+                try await Task.detached {
+                    var isStale = false
+                    let url = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale)
+                    let partial = destination.appendingPathExtension("partial")
+                    try? FileManager.default.removeItem(at: partial)
+                    try url.withSecurityScopedAccess {
+                        try FileManager.default.copyItem(at: url, to: partial)
+                    }
+                    try FileManager.default.moveItem(at: partial, to: destination)
+                }.value
+            }
+        case let .image(reference):
+            content = try await .layers(pullImage(reference, into: directory, console: console))
         }
+        try Task.checkCancellation()
 
         console.appendStep(String(localized: "Extracting Archive"))
         let builder = try LinuxRootImageBuilder(root: imageURL)
         try await unpack(nil, console: console) { progress in
-            try await builder.add(.archive(at: archiveURL), progress: progress)
+            switch content {
+            case let .archive(url):
+                try await builder.add(.archive(at: url), progress: progress)
+            case let .imageArchive(url):
+                _ = try await builder.addImageArchive(at: url, progress: progress)
+            case let .layers(layers):
+                try await builder.addLayers(layers, progress: progress)
+            }
         }
         try Task.checkCancellation()
         var metadata: ContainerMetadata
-        if let jobMetadata = job.metadata {
-            guard try ContainerStore.hasSystemInit(read: builder.contents(of:)) else {
+        if let jobMetadata = job.metadata, !jobMetadata.setupCompleted {
+            metadata = jobMetadata
+            try builder.prepareContainerTemplate()
+            let release = try ContainerStore.osRelease(read: builder.contents(of:))
+            let distribution = release?.distribution
+            try distribution?.prepareRoot(builder, metadata: metadata)
+            guard try distribution?.installsInit == true || ContainerStore.hasSystemInit(read: builder.contents(of:)) else {
                 throw Failure.missingInit
             }
-            let release = try ContainerStore.osRelease(read: builder.contents(of:))
-            metadata = jobMetadata
             if metadata.distributionID == nil {
-                metadata.distributionID = release?.distribution?.rawValue
+                metadata.distributionID = distribution?.rawValue
             }
-            if metadata.effectiveKernel != .swipterm {
-                if case let .catalog(catalogRelease) = source {
-                    guard let release else {
-                        throw KernelBootstrapError.unknownRelease
-                    }
-                    try await installKernel(catalogRelease.distribution, release: release, into: builder, directory: directory, console: console)
-                } else if try !Self.hasKernel(in: builder) {
-                    guard let release, let distribution = release.distribution else {
-                        throw Failure.missingKernel
-                    }
-                    try await installKernel(distribution, release: release, into: builder, directory: directory, console: console)
+            if metadata.effectiveKernel != .swipterm, try !Self.hasKernel(in: builder) {
+                switch distribution?.kernelSource ?? KernelSource.none {
+                case .host:
+                    try await installKernel(distribution!, release: release!, into: builder, directory: directory, console: console)
+                case .container:
+                    break
+                case .bundled, .none:
+                    throw Failure.missingKernel
                 }
             }
         } else {
@@ -285,28 +352,56 @@ final class ContainerCreation: Identifiable {
         try Task.checkCancellation()
     }
 
-    private func fetchArchive(_ source: Job.Source, to destination: URL, console: ConsoleBuffer) async throws {
-        switch source {
-        case let .catalog(release):
-            console.appendStep(String(localized: "Downloading Image"))
-            let url = release.archiveURL
-            try await download(url, to: destination, name: url.host!, console: console)
-        case let .remoteArchive(url):
-            console.appendStep(String(localized: "Downloading Archive"))
-            try await download(url, to: destination, name: url.host!, console: console)
-        case let .localArchive(bookmark, _):
-            console.appendStep(String(localized: "Copying Archive"))
-            try await Task.detached {
-                var isStale = false
-                let url = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale)
-                let partial = destination.appendingPathExtension("partial")
-                try? FileManager.default.removeItem(at: partial)
-                try url.withSecurityScopedAccess {
-                    try FileManager.default.copyItem(at: url, to: partial)
-                }
-                try FileManager.default.moveItem(at: partial, to: destination)
-            }.value
+    private func fetchArchive(
+        named name: String,
+        into directory: URL,
+        _ fetch: (URL) async throws -> Void
+    ) async throws -> RootContent {
+        let archiveURL = directory.appendingPathComponent("archive" + Self.archiveExtension(of: name))
+        if !FileManager.default.fileExists(atPath: archiveURL.path) {
+            try await fetch(archiveURL)
         }
+        if job.metadata?.setupCompleted == false {
+            return try await RootContent.classify(archiveURL)
+        }
+        return .archive(archiveURL)
+    }
+
+    private func pullImage(_ reference: OCIReference, into directory: URL, console: ConsoleBuffer) async throws -> [LinuxRootLayer] {
+        console.appendStep(String(localized: "Downloading Image"))
+        let client = OCIRegistryClient()
+        let imageFile = directory.appendingPathComponent("image.json")
+        let image: OCIImage
+        if FileManager.default.fileExists(atPath: imageFile.path) {
+            image = try JSONDecoder().decode(OCIImage.self, from: Data(contentsOf: imageFile))
+        } else {
+            image = try await client.resolve(reference)
+            try JSONEncoder().encode(image).write(to: imageFile, options: .atomic)
+        }
+        let layerDirectory = directory.appendingPathComponent("layers", isDirectory: true)
+        try FileManager.default.createDirectory(at: layerDirectory, withIntermediateDirectories: true)
+        let layers = image.layers.map { layer in
+            (descriptor: layer, file: layerDirectory.appendingPathComponent(layer.digest.replacingOccurrences(of: ":", with: "-")))
+        }
+        let total = image.layers.reduce(0) { $0 + $1.size }
+        var completed = layers.filter { FileManager.default.fileExists(atPath: $0.file.path) }.reduce(0) { $0 + $1.descriptor.size }
+        let epoch = console.progressEpoch
+        let start = ProcessInfo.processInfo.systemUptime
+        defer {
+            console.endProgress()
+        }
+        for layer in layers where !FileManager.default.fileExists(atPath: layer.file.path) {
+            let base = completed
+            try await client.download(layer.descriptor, of: reference, to: layer.file) { bytesWritten, _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        console.updateDownload(bytesWritten: base + bytesWritten, totalBytes: total, name: reference.registry, start: start, epoch: epoch)
+                    }
+                }
+            }
+            completed += layer.descriptor.size
+        }
+        return layers.map { LinuxRootLayer(url: $0.file, size: $0.descriptor.size) }
     }
 
     private func installKernel(
@@ -325,7 +420,7 @@ final class ContainerCreation: Identifiable {
             try? FileManager.default.removeItem(at: indexDirectory)
         }
         let bootstrap = KernelBootstrap(distribution: distribution, release: release)
-        let packages = try await bootstrap.packages { url in
+        let packages = try await bootstrap.packages(in: builder) { url in
             let destination = indexDirectory.appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)")
             try await self.download(url, to: destination, name: url.lastPathComponent, console: console)
             return destination
@@ -349,20 +444,18 @@ final class ContainerCreation: Identifiable {
     }
 
     private func download(_ url: URL, to destination: URL, name: String, console: ConsoleBuffer) async throws {
-        let partial = destination.appendingPathExtension("partial")
         let epoch = console.progressEpoch
         let start = ProcessInfo.processInfo.systemUptime
         defer {
             console.endProgress()
         }
-        try await HTTPClient.download(from: url, to: partial) { bytesWritten, totalBytes in
+        try await HTTPClient.download(from: url, to: destination) { bytesWritten, totalBytes in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     console.updateDownload(bytesWritten: bytesWritten, totalBytes: totalBytes, name: name, start: start, epoch: epoch)
                 }
             }
         }.requireSuccess()
-        try FileManager.default.moveItem(at: partial, to: destination)
     }
 
     private func unpack<Result>(
@@ -386,24 +479,28 @@ final class ContainerCreation: Identifiable {
 
     private func provision(_ metadata: inout ContainerMetadata, console: ConsoleBuffer) async throws {
         let root = ContainerStore.rootURL(for: id)
-        let release = try await Task.detached {
-            try ContainerStore.osRelease { try LinuxRootImage.contents(of: $0, at: root) }
+        let (release, interpreter) = try await Task.detached {
+            let read = { (path: String) in try LinuxRootImage.contents(of: path, at: root) }
+            let release = try ContainerStore.osRelease(read: read)
+            return try (release, ContainerProvisioner.interpreter(for: release, read: read))
         }.value
         if metadata.distributionID == nil {
             metadata.distributionID = release?.distribution?.rawValue
         }
         let setup = metadata.setup!
         let request = ContainerProvisioner.Request(
+            id: id,
             hostname: metadata.name,
             user: metadata.defaultUser,
             password: setup.password,
-            software: setup.software
+            software: setup.software,
+            kernel: metadata.effectiveKernel
         )
 
         if let runtime = await system.runningRuntime() {
             do {
                 try await store.withDisk(id: id, name: metadata.name) { disk in
-                    try await initialize(on: runtime, request: request, release: release, console: console) {
+                    try await initialize(on: runtime, request: request, release: release, interpreter: interpreter, console: console) {
                         try await disk.spawn($0, hostname: request.hostname)
                     }
                 }
@@ -411,14 +508,14 @@ final class ContainerCreation: Identifiable {
                 throw store.runtime === runtime ? error : ContainerError.halted
             }
         } else {
-            try await system.withManagedRuntime(root: root, kernel: metadata.effectiveKernel.runtimeKernel, hostname: metadata.name) { runtime in
+            try await system.withManagedRuntime(root: root, hostname: metadata.name) { runtime in
                 console.appendStep(String(localized: "Starting Linux"))
                 do {
                     try await runtime.waitReady(timeout: LinuxSystem.loginTimeout)
                 } catch let error as LinuxError where error == .ESRCH {
                     throw ContainerError.halted
                 }
-                try await initialize(on: runtime, request: request, release: release, console: console, spawn: runtime.spawn)
+                try await initialize(on: runtime, request: request, release: release, interpreter: interpreter, console: console, spawn: runtime.spawn)
             }
         }
         try Task.checkCancellation()
@@ -430,6 +527,7 @@ final class ContainerCreation: Identifiable {
         on runtime: LinuxRuntime,
         request: ContainerProvisioner.Request,
         release: OSRelease?,
+        interpreter: String,
         console: ConsoleBuffer,
         spawn: (LinuxProcess.Configuration) async throws -> LinuxProcess
     ) async throws {
@@ -451,7 +549,7 @@ final class ContainerCreation: Identifiable {
         }
         let termination: LinuxProcess.Termination
         do {
-            let process = try await spawn(ContainerProvisioner.configuration(terminal: terminal, request: request, release: release))
+            let process = try await spawn(ContainerProvisioner.configuration(terminal: terminal, request: request, release: release, interpreter: interpreter))
             termination = await withTaskCancellationHandler {
                 await process.termination
             } onCancel: {
@@ -480,8 +578,44 @@ final class ContainerCreation: Identifiable {
     }
 
     private nonisolated static func hasKernel(in builder: LinuxRootImageBuilder) throws -> Bool {
-        for directory in ["/lib/modules", "/usr/lib/modules"] {
-            if try builder.contentsOfDirectory(at: directory)?.isEmpty == false {
+        let system = "/nix/var/nix/profiles/system"
+        if try builder.contentsOfDirectory(at: system)?.contains("kernel") == true {
+            let base = system + "/kernel-modules/lib/modules"
+            for release in try builder.contentsOfDirectory(at: base) ?? [] {
+                if (try? builder.contentsOfDirectory(at: base + "/" + release))?.contains("modules.dep") == true {
+                    return true
+                }
+            }
+        }
+        var directories: [String: Set<String>] = [:]
+        for base in ["/lib/modules", "/usr/lib/modules"] {
+            for release in try builder.contentsOfDirectory(at: base) ?? [] where directories[release] == nil {
+                guard let entries = try? builder.contentsOfDirectory(at: base + "/" + release) else { continue }
+                if entries.contains(where: { name in
+                    name == "modules.dep" || name == "modules.builtin" || [".ko", ".ko.gz", ".ko.xz", ".ko.zst"].contains { name.hasSuffix($0) }
+                }) {
+                    directories[release] = Set(entries)
+                }
+            }
+        }
+        let boot = try Set(builder.contentsOfDirectory(at: "/boot") ?? [])
+        let single = directories.count == 1
+        for (release, entries) in directories {
+            if entries.contains("vmlinuz") || entries.contains("Image") {
+                return true
+            }
+            var images = ["vmlinuz-\(release)", "vmlinux-\(release)", "Image-\(release)", "kernel-\(release)"]
+            if let dash = release.lastIndex(of: "-"), release.index(after: dash) != release.endIndex {
+                let suffix = release[release.index(after: dash)...]
+                images += ["vmlinuz-\(suffix)", "Image-\(suffix)-\(release[..<dash])"]
+                if single {
+                    images.append("Image-\(suffix)")
+                }
+            }
+            if single {
+                images += ["Image.gz", "Image"]
+            }
+            if !boot.isDisjoint(with: images) {
                 return true
             }
         }

@@ -24,7 +24,8 @@ nonisolated extension HostCommands {
             ("--blank", "", "An empty disk to install a system on", " (default)"),
             ("--distribution", "<id>", "A distribution", ": \(LinuxDistribution.allCases.map(\.rawValue).joined(separator: ", "))"),
             ("--version", "<version>", "Version of the distribution", " (default: recommended)"),
-            ("--url", "<url>", "A root file system archive", ""),
+            ("--url", "<url>", "A root file system or container image archive", ""),
+            ("--image", "<reference>", "A container image in a registry", ""),
         ]),
         ("options", [
             ("--kernel", "<kernel>", "Kernel to boot", ": swipterm, container (default: swipterm)"),
@@ -212,6 +213,7 @@ nonisolated extension HostCommands {
         var distribution: String?
         var version: String?
         var url: String?
+        var image: String?
         var user = "root"
         var password: String?
         var kernel = ContainerKernel.swipterm
@@ -242,6 +244,8 @@ nonisolated extension HostCommands {
                 version = try value(for: argument)
             case "--url":
                 url = try value(for: argument)
+            case "--image":
+                image = try value(for: argument)
             case "--user":
                 user = try value(for: argument)
             case "--password":
@@ -303,9 +307,9 @@ nonisolated extension HostCommands {
         }
 
         let hasSSH = sshPort != nil || sshAuthentication != nil || !sshKeyFiles.isEmpty
-        if distribution == nil, url == nil {
+        if distribution == nil, url == nil, image == nil {
             guard shell == nil, software == ContainerSoftware(), !hasSSH else {
-                throw Failure(message: "software and SSH options require --distribution or --url", status: 2)
+                throw Failure(message: "software and SSH options require --distribution, --url or --image", status: 2)
             }
             _ = try await store.createBlank(name: name, user: user, kernel: kernel)
             try await invocation.standardOutput.write(Data("""
@@ -317,15 +321,18 @@ nonisolated extension HostCommands {
             return 0
         }
 
+        guard [distribution, url, image].compactMap(\.self).count == 1 else {
+            throw Failure(message: "use only one of --distribution, --url and --image", status: 2)
+        }
         let source: ContainerCreation.Request.Creation.Source
         if let distribution {
-            guard url == nil else {
-                throw Failure(message: "cannot combine --distribution and --url", status: 2)
-            }
             guard let distribution = LinuxDistribution(rawValue: distribution) else {
                 throw Failure(message: "unknown distribution: \(distribution)\n\(usage)", status: 2)
             }
-            await catalog.loadIfNeeded()
+            await catalog.loadIfNeeded(for: distribution)
+            if case let .failed(message) = await catalog.loadState(for: distribution) {
+                throw Failure(message: "cannot load versions of \(distribution.rawValue): \(message)")
+            }
             let releases = await catalog.releases(for: distribution)
             var release = await catalog.defaultRelease(for: distribution)
             if let version {
@@ -334,6 +341,15 @@ nonisolated extension HostCommands {
             guard let release else {
                 let available = releases.map(\.releaseKey).joined(separator: ", ")
                 throw Failure(message: "no such version of \(distribution.rawValue); available: \(available)")
+            }
+            guard kernel == .swipterm || distribution.kernelSource != .none else {
+                throw Failure(message: "\(distribution.rawValue) has no kernel to install; use --kernel swipterm", status: 2)
+            }
+            if let tool = DeveloperTool.allCases.first(where: { software.developerTools.contains($0) && !distribution.developerTools.contains($0) }) {
+                throw Failure(message: "\(tool.rawValue) isn’t available on \(distribution.rawValue)", status: 2)
+            }
+            if let agent = CodingAgent.allCases.first(where: { software.agents.contains($0) && !distribution.agents.contains($0) }) {
+                throw Failure(message: "\(agent.executableName) isn’t available on \(distribution.rawValue)", status: 2)
             }
             let shells = distribution.shells(for: release)
             if let shell {
@@ -347,17 +363,25 @@ nonisolated extension HostCommands {
             }
             source = .catalog(release)
         } else {
-            let url = url!
             guard version == nil else {
                 throw Failure(message: "--version requires --distribution", status: 2)
             }
             guard shell == nil else {
                 throw Failure(message: "--shell requires --distribution", status: 2)
             }
-            guard let archive = URL(string: url), ["http", "https"].contains(archive.scheme?.lowercased()), archive.host != nil else {
-                throw Failure(message: "invalid URL: \(url)")
+            if let image {
+                do {
+                    source = try .image(OCIReference(parsing: image))
+                } catch {
+                    throw Failure(message: error.localizedDescription, status: 2)
+                }
+            } else {
+                let url = url!
+                guard let archive = URL(string: url), ["http", "https"].contains(archive.scheme?.lowercased()), archive.host != nil else {
+                    throw Failure(message: "invalid URL: \(url)")
+                }
+                source = .remoteArchive(archive)
             }
-            source = .remoteArchive(archive)
         }
 
         if hasSSH {

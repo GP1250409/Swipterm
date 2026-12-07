@@ -24,7 +24,7 @@
             releaseKey: "3.24",
             displayTitle: "3.24",
             buildSerial: "",
-            artifactPath: "",
+            payload: .archive(URL(string: "https://images.linuxcontainers.org")!),
             sortRank: 0,
             isRecommended: true
         )

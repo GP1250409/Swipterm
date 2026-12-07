@@ -148,12 +148,63 @@ nonisolated extension LinuxDistribution {
             let version = release?.releaseKey.split(separator: ".").compactMap { Int($0) } ?? []
             let hasNushell = release?.releaseKey == "edge" || !version.lexicographicallyPrecedes([3, 22])
             return hasNushell ? [.ash, .bash, .zsh, .fish, .nushell] : [.ash, .bash, .zsh, .fish]
-        case .alma, .centos, .oracle, .rocky:
+        case .openWrt:
+            return [.ash, .bash, .zsh, .fish]
+        case .sles:
+            let major = release?.releaseKey.split(separator: ".").first.flatMap { Int($0) } ?? 0
+            return major >= 16 ? [.bash, .zsh, .fish] : [.bash, .zsh]
+        case .alma, .amazon, .azure, .centos, .oracle, .rhel, .rocky, .slackware:
             return [.bash, .zsh]
-        case .debian, .devuan, .kali, .openEuler, .ubuntu:
+        case .debian, .devuan, .gentoo, .kali, .mageia, .openMandriva, .parrot, .ubuntu:
             return [.bash, .zsh, .fish]
-        case .arch, .fedora, .openSUSE, .void:
+        case .alt, .aosc, .arch, .artix, .chimera, .fedora, .nixos, .openSUSE, .void:
             return [.bash, .zsh, .fish, .nushell]
+        }
+    }
+
+    var kernelSource: KernelSource {
+        switch self {
+        case .alma, .alpine, .arch, .azure, .centos, .debian, .devuan, .fedora, .kali, .openSUSE, .oracle, .parrot, .rocky,
+             .ubuntu, .void:
+            .host
+        case .alt, .amazon, .aosc, .chimera, .gentoo, .mageia, .nixos, .openMandriva, .openWrt, .slackware:
+            .container
+        case .artix:
+            .bundled
+        case .rhel, .sles:
+            .none
+        }
+    }
+
+    var installsInit: Bool {
+        switch self {
+        case .alma, .alpine, .amazon, .arch, .azure, .centos, .debian, .devuan, .fedora, .kali, .mageia, .openMandriva,
+             .openSUSE, .oracle, .parrot, .rhel, .rocky, .sles, .ubuntu:
+            true
+        case .alt, .aosc, .artix, .chimera, .gentoo, .nixos, .openWrt, .slackware, .void:
+            false
+        }
+    }
+
+    var developerTools: [DeveloperTool] {
+        switch self {
+        case .chimera:
+            DeveloperTool.allCases.filter { $0 != .bun }
+        case .slackware:
+            DeveloperTool.allCases.filter { $0 != .docker }
+        case .openWrt:
+            DeveloperTool.allCases.filter { ![.buildEssentials, .node, .npm, .rust].contains($0) }
+        default:
+            DeveloperTool.allCases
+        }
+    }
+
+    var agents: [CodingAgent] {
+        switch self {
+        case .chimera:
+            CodingAgent.allCases.filter { $0 != .claudeCode }
+        default:
+            CodingAgent.allCases
         }
     }
 }

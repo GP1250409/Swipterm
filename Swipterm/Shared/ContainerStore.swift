@@ -193,7 +193,7 @@ final class ContainerStore {
             }
             let stored = try ContainerRecord.order(Column("installedAt")).fetchAll(db).map(\.container)
             _ = try ContainerCreation.Job.filter(keys: stored.map(\.id)).deleteAll(db)
-            return (stored, try ContainerCreation.Job.fetchAll(db))
+            return try (stored, ContainerCreation.Job.fetchAll(db))
         }
         let migrated = legacy.containers.map(\.id) + legacy.jobs.map(\.id)
         if !migrated.isEmpty {
@@ -220,7 +220,6 @@ final class ContainerStore {
 
     func activate(_ id: String?) {
         activeContainerID = id
-        try! HostPasteStaging.removeAllFiles()
     }
 
     func add(_ creation: ContainerCreation) {
@@ -415,20 +414,24 @@ final class ContainerStore {
         }
         let disk = attachments[id]!.disk
         attachments[id]!.users += 1
-        defer {
-            if attachments[id]?.disk === disk {
-                attachments[id]!.users -= 1
-                if attachments[id]!.users == 0, attachments[id]!.mountPath == nil {
-                    attachments[id] = nil
-                    transitions.insert(id)
-                    Task {
-                        try? await disk.detach()
-                        transitions.remove(id)
-                    }
-                }
-            }
+        do {
+            let result = try await body(disk)
+            await release(disk, of: id)
+            return result
+        } catch {
+            await release(disk, of: id)
+            throw error
         }
-        return try await body(disk)
+    }
+
+    private func release(_ disk: LinuxDisk, of id: String) async {
+        guard attachments[id]?.disk === disk else { return }
+        attachments[id]!.users -= 1
+        guard attachments[id]!.users == 0, attachments[id]!.mountPath == nil else { return }
+        attachments[id] = nil
+        transitions.insert(id)
+        try? await disk.detach()
+        transitions.remove(id)
     }
 
     func runtimeDidStop() {
@@ -552,9 +555,12 @@ final class ContainerStore {
             if url.lastPathComponent.hasPrefix(installPrefix) {
                 let jobURL = url.appendingPathComponent("job.json")
                 let metadataURL = url.appendingPathComponent("metadata.json")
-                guard let data = try? Data(contentsOf: jobURL),
-                      let job = try? JSONDecoder().decode(ContainerCreation.Job.self, from: data)
-                else { continue }
+                guard FileManager.default.fileExists(atPath: jobURL.path) else { continue }
+                var object = try! JSONSerialization.jsonObject(with: Data(contentsOf: jobURL)) as! [String: Any]
+                if let source = object["source"].flatMap(AppDatabase.legacyCatalogSource) {
+                    object["source"] = source
+                }
+                let job = try! JSONDecoder().decode(ContainerCreation.Job.self, from: JSONSerialization.data(withJSONObject: object))
                 let metadata = (try? Data(contentsOf: metadataURL)).flatMap { try? JSONDecoder().decode(ContainerMetadata.self, from: $0) }
                 jobs.append(ContainerCreation.Job(id: job.id, source: job.source, metadata: metadata ?? job.metadata))
                 files += [jobURL, metadataURL].filter { FileManager.default.fileExists(atPath: $0.path) }

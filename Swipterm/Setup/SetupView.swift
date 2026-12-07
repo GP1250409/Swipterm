@@ -1,33 +1,14 @@
 import Perception
 import SwiftUI
+import SwiptermKit
 import UIKit
 import UniformTypeIdentifiers
-
-struct SetupDraft {
-    enum Source: Hashable {
-        case distribution(LinuxDistribution)
-        case localArchive
-        case archiveURL
-    }
-
-    var source = Source.distribution(.alpine)
-    var containerName = LinuxDistribution.alpine.defaultContainerName
-    var lastAutoContainerName = LinuxDistribution.alpine.defaultContainerName
-    var selectedReleaseID: String?
-    var customFileURL: URL?
-    var customRemoteURLText = ""
-    var usesRootUser = false
-    var kernel = ContainerKernel.swipterm
-    var username = ""
-    var password = ""
-    var software = ContainerSoftware(shell: .bash)
-    var ssh = SetupSSH()
-}
 
 struct SetupView: View {
     private enum Field {
         case name
         case archiveURL
+        case image
         case username
         case password
     }
@@ -43,7 +24,6 @@ struct SetupView: View {
     @State private var importsContainer = false
     @State private var showSoftware = false
     @State private var errorMessage: String?
-    @State private var catalogFailure: String?
     @FocusState private var focusedField: Field?
 
     var body: some View {
@@ -73,22 +53,24 @@ struct SetupView: View {
                                 .tag(SetupDraft.Source.localArchive)
                             Text("Archive URL")
                                 .tag(SetupDraft.Source.archiveURL)
+                            Text("Container Image")
+                                .tag(SetupDraft.Source.image)
                         }
                     }
 
                     switch draft.source {
                     case let .distribution(distribution):
-                        let selectedReleaseID = selectedRelease?.id
+                        let selectedReleaseID = draft.release(in: catalog)?.id
                         SetupReleasePicker(
                             selectedReleaseID: clearingFocus(Binding {
                                 selectedReleaseID
                             } set: { newValue in
                                 draft.selectedReleaseID = newValue
                             }),
-                            loadState: catalog.loadState,
+                            loadState: catalog.loadState(for: distribution),
                             releases: catalog.releases(for: distribution),
-                            onRetryCatalog: {
-                                Task { await catalog.refresh() }
+                            onRetry: {
+                                catalog.retry(distribution)
                             }
                         )
                     case .localArchive:
@@ -116,13 +98,21 @@ struct SetupView: View {
                             .textContentType(.URL)
                             .disableAutocorrection(true)
                             .textInputAutocapitalization(.never)
+                    case .image:
+                        TextField("Image", text: $draft.customImageText, prompt: Text(verbatim: "docker.io/library/debian:trixie"))
+                            .focused($focusedField, equals: .image)
+                            .keyboardType(.URL)
+                            .disableAutocorrection(true)
+                            .textInputAutocapitalization(.never)
                     }
                 }
 
                 Section("Configuration") {
-                    Picker("Kernel", selection: clearingFocus($draft.kernel)) {
-                        Text(verbatim: "Swipterm").tag(ContainerKernel.swipterm)
-                        Text("Container").tag(ContainerKernel.container)
+                    if draft.distribution?.kernelSource != KernelSource.none {
+                        Picker("Kernel", selection: clearingFocus($draft.kernel)) {
+                            Text(verbatim: "Swipterm").tag(ContainerKernel.swipterm)
+                            Text("Container").tag(ContainerKernel.container)
+                        }
                     }
                     if isInitialSetup {
                         #if DEBUG || SIDELOAD
@@ -246,20 +236,6 @@ struct SetupView: View {
             } message: { message in
                 Text(message)
             }
-            .alert("Couldn’t Load Versions", isPresented: Binding {
-                catalogFailure != nil
-            } set: { presented in
-                if !presented {
-                    catalogFailure = nil
-                }
-            }, presenting: catalogFailure) { _ in
-                Button("Retry") {
-                    Task { await catalog.refresh() }
-                }
-                Button("OK", role: .cancel) {}
-            } message: { failure in
-                Text(failure)
-            }
             .task {
                 await catalog.loadIfNeeded()
                 syncSelectedRelease()
@@ -268,34 +244,44 @@ struct SetupView: View {
                 switch newSource {
                 case let .distribution(distribution):
                     applyAutoContainerName(distribution.defaultContainerName)
+                    if distribution.kernelSource == .none {
+                        draft.kernel = .swipterm
+                    }
                     syncSelectedRelease()
                 case .localArchive:
                     if let customFileURL = draft.customFileURL {
                         applyAutoContainerName(Self.suggestedContainerName(fromArchive: customFileURL.lastPathComponent))
                     }
                 case .archiveURL:
-                    if let url = remoteArchiveURL {
+                    if let url = draft.remoteArchiveURL {
                         applyAutoContainerName(Self.suggestedContainerName(fromArchive: url.lastPathComponent))
+                    }
+                case .image:
+                    if let imageReference = draft.imageReference {
+                        applyAutoContainerName(Self.suggestedContainerName(fromImage: imageReference))
                     }
                 }
             }
             .onChangeCompat(of: draft.customRemoteURLText) {
-                if let url = remoteArchiveURL {
+                if let url = draft.remoteArchiveURL {
                     applyAutoContainerName(Self.suggestedContainerName(fromArchive: url.lastPathComponent))
                 }
             }
-            .onChangeCompat(of: catalog.loadState) { loadState in
-                syncSelectedRelease()
-                if selectedDistribution != nil, case let .failed(message) = loadState {
-                    catalogFailure = message
+            .onChangeCompat(of: draft.customImageText) {
+                if let imageReference = draft.imageReference {
+                    applyAutoContainerName(Self.suggestedContainerName(fromImage: imageReference))
                 }
             }
-            .onChangeCompat(of: selectedRelease) {
-                if let distribution = selectedDistribution,
-                   !distribution.shells(for: selectedRelease).contains(draft.software.shell!)
-                {
+            .onChangeCompat(of: draft.distribution.map(catalog.releases(for:))) {
+                syncSelectedRelease()
+            }
+            .onChangeCompat(of: draft.release(in: catalog)) { release in
+                guard let distribution = draft.distribution else { return }
+                if !distribution.shells(for: release).contains(draft.software.shell!) {
                     draft.software.shell = .bash
                 }
+                draft.software.developerTools.formIntersection(distribution.developerTools)
+                draft.software.agents.formIntersection(distribution.agents)
             }
         }
     }
@@ -335,33 +321,10 @@ struct SetupView: View {
         SetupSoftwareView(
             software: $draft.software,
             ssh: $draft.ssh,
-            shells: selectedDistribution?.shells(for: selectedRelease) ?? []
+            shells: draft.distribution?.shells(for: draft.release(in: catalog)) ?? [],
+            developerTools: draft.distribution?.developerTools ?? DeveloperTool.allCases,
+            agents: draft.distribution?.agents ?? CodingAgent.allCases
         )
-    }
-
-    private var selectedDistribution: LinuxDistribution? {
-        if case let .distribution(distribution) = draft.source {
-            return distribution
-        }
-        return nil
-    }
-
-    private var selectedRelease: LinuxReleaseImage? {
-        guard let distribution = selectedDistribution else { return nil }
-        if let selectedReleaseID = draft.selectedReleaseID,
-           let matched = catalog.releases(for: distribution).first(where: { $0.id == selectedReleaseID })
-        {
-            return matched
-        }
-        return catalog.defaultRelease(for: distribution)
-    }
-
-    private var remoteArchiveURL: URL? {
-        let trimmed = draft.customRemoteURLText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), ["http", "https"].contains(url.scheme?.lowercased()), url.host != nil else {
-            return nil
-        }
-        return url
     }
 
     private var softwareSummary: Text {
@@ -370,22 +333,16 @@ struct SetupView: View {
         return count == 0 ? Text(shell) : Text("\(shell) + \(count)")
     }
 
-    private var usernameProblem: String? {
-        if draft.username == "root" {
-            return String(localized: "To use root, turn on Don’t Use Separate User.")
-        }
-        guard !draft.username.isEmpty, !Self.isValidUsername(draft.username) else { return nil }
-        return String(localized: "Use up to 32 lowercase letters, digits, underscores (_), and hyphens (-), starting with a letter or underscore.")
-    }
-
     private var canInstall: Bool {
         switch draft.source {
         case .distribution:
-            return selectedRelease != nil
+            return draft.release(in: catalog) != nil
         case .localArchive:
             return draft.customFileURL != nil
         case .archiveURL:
-            return remoteArchiveURL != nil
+            return draft.remoteArchiveURL != nil
+        case .image:
+            return draft.imageReference != nil
         }
     }
 
@@ -407,7 +364,7 @@ struct SetupView: View {
     }
 
     private func syncSelectedRelease() {
-        guard let distribution = selectedDistribution else { return }
+        guard let distribution = draft.distribution else { return }
         if let selectedReleaseID = draft.selectedReleaseID,
            catalog.releases(for: distribution).contains(where: { $0.id == selectedReleaseID })
         {
@@ -418,50 +375,11 @@ struct SetupView: View {
 
     private func startInstall() {
         focusedField = nil
-        let installSource: ContainerCreation.Request.Creation.Source
-        switch draft.source {
-        case .distribution:
-            installSource = .catalog(selectedRelease!)
-        case .localArchive:
-            installSource = .localArchive(draft.customFileURL!)
-        case .archiveURL:
-            installSource = .remoteArchive(remoteArchiveURL!)
-        }
-        if !draft.usesRootUser, let usernameProblem {
-            errorMessage = usernameProblem
-            return
-        }
-        if draft.password.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-            errorMessage = String(localized: "The password can’t contain line breaks or control characters.")
-            return
-        }
-        var software = draft.software
-        if selectedDistribution == nil {
-            software.shell = nil
-        }
-        if draft.ssh.isEnabled {
-            guard let port = draft.ssh.validPort(default: SSHServer.defaultPort(network: system.network)) else {
-                errorMessage = String(localized: "Use a port from \(SSHServer.ports.lowerBound) to \(SSHServer.ports.upperBound).")
-                return
-            }
-            if !draft.ssh.authentication.allowsPublicKey, draft.password.isEmpty {
-                errorMessage = String(localized: "Set a password or allow public key authentication to sign in over SSH.")
-                return
-            }
-            software.ssh = SSHServer(
-                port: port,
-                authentication: draft.ssh.authentication,
-                authorizedKeys: draft.ssh.authentication.allowsPublicKey ? draft.ssh.authorizedKeys : ""
-            )
-        }
         do {
-            try create(.create(ContainerCreation.Request.Creation(
-                source: installSource,
-                containerName: LinuxContainer.sanitizedName(draft.containerName),
-                user: draft.usesRootUser ? "root" : draft.username.isEmpty ? Self.fallbackUsername : draft.username,
-                password: draft.password.isEmpty ? nil : draft.password,
-                software: software,
-                kernel: draft.kernel
+            try create(.create(draft.creation(
+                release: draft.release(in: catalog),
+                defaultSSHPort: SSHServer.defaultPort(network: system.network),
+                defaultUsername: Self.fallbackUsername
             )))
         } catch {
             errorMessage = error.localizedDescription
@@ -476,10 +394,6 @@ struct SetupView: View {
         }
     }
 
-    private static func isValidUsername(_ name: String) -> Bool {
-        name.range(of: "[a-z_][a-z0-9_-]{0,31}", options: [.regularExpression, .anchored]) == name.startIndex ..< name.endIndex
-    }
-
     private static func suggestedContainerName(fromArchive fileName: String) -> String {
         var name = fileName
         for suffix in [".tar.xz", ".tar.gz", ".tar.bz2", ".tar.lzma", ".txz", ".tgz", ".tbz2", ".tar"] {
@@ -490,13 +404,17 @@ struct SetupView: View {
         }
         return LinuxContainer.sanitizedName(name)
     }
+
+    private static func suggestedContainerName(fromImage reference: OCIReference) -> String {
+        LinuxContainer.sanitizedName(String(reference.repository.split(separator: "/").last!))
+    }
 }
 
 private struct SetupReleasePicker: View {
     @Binding var selectedReleaseID: String?
     let loadState: LinuxDistributionCatalogStore.LoadState
     let releases: [LinuxReleaseImage]
-    let onRetryCatalog: () -> Void
+    let onRetry: () -> Void
 
     var body: some View {
         if !releases.isEmpty {
@@ -513,15 +431,26 @@ private struct SetupReleasePicker: View {
                 }
             }
         } else {
-            LabeledContentCompat("Version") {
-                switch loadState {
-                case .idle, .loading:
+            switch loadState {
+            case .loading:
+                LabeledContentCompat("Version") {
                     ProgressView()
-                case .loaded:
-                    Text("Unavailable")
+                }
+            case .loaded:
+                LabeledContentCompat("Version") {
+                    Text("No Results")
                         .foregroundStyle(.secondary)
-                case .failed:
-                    Button("Retry", action: onRetryCatalog)
+                }
+            case let .failed(message):
+                LabeledContentCompat {
+                    Button("Retry", action: onRetry)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Version")
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
