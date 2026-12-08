@@ -19,7 +19,8 @@ struct ProvisioningView: View {
                         surfaceView: terminal.surfaceView,
                         state: terminal.state,
                         isActive: false,
-                        isVisible: true
+                        isVisible: true,
+                        keyboardShortcutOrder: settings.keyboardShortcutOrder
                     )
                 }
                 if terminal?.hasVisibleOutput != true, creation.state == .running {
