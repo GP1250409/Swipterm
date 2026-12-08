@@ -20,6 +20,7 @@ final class AppSettings {
             static let caffeinateEnabled = "caffeinateEnabled"
         #endif
         static let shortcuts = "shortcuts"
+        static let keyboardShortcutOrder = "keyboardShortcutOrder"
     }
 
     var lightTheme: String {
@@ -60,6 +61,10 @@ final class AppSettings {
         didSet { store.set(shortcuts, for: Key.shortcuts) }
     }
 
+    var keyboardShortcutOrder: KeyboardShortcutOrder {
+        didSet { store.set(keyboardShortcutOrder, for: Key.keyboardShortcutOrder) }
+    }
+
     private let store: PreferenceStore
 
     init(store: PreferenceStore) {
@@ -75,6 +80,7 @@ final class AppSettings {
             isCaffeinateEnabled = store.value(Bool.self, for: Key.caffeinateEnabled) ?? false
         #endif
         shortcuts = store.value([TerminalShortcut].self, for: Key.shortcuts) ?? []
+        keyboardShortcutOrder = store.value(KeyboardShortcutOrder.self, for: Key.keyboardShortcutOrder) ?? KeyboardShortcutOrder()
     }
 
     private static func storedTheme(in store: PreferenceStore, for name: String) -> String? {

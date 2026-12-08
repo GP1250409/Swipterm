@@ -1,0 +1,76 @@
+name: Build keyboard test package
+
+on:
+  push:
+    branches: [terminal-keys-v0.1.1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      TEST_BUNDLE_ID: cn.gonepaul.terminalkeys
+      TEST_APP_NAME: Terminal Keys
+      SWIPTERM_BUILD_CONDITION: SIDELOAD
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Select Xcode
+        run: bash .github/select_xcode.sh
+      - name: Set independent test app identity
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          original = 'io.nekohasekai.swipterm'
+          replacements = {
+              'Swipterm/Jailbreak.entitlements': original,
+              'Swipterm/Info.plist': original + '.session',
+              'Swipterm/Terminal/ReorderableSessionStack.swift': original + '.session',
+          }
+          for name, old in replacements.items():
+              p = Path(name)
+              text = p.read_text()
+              if old not in text:
+                  raise SystemExit(f'Expected identifier missing in {name}')
+              p.write_text(text.replace(old, old.replace(original, os.environ['TEST_BUNDLE_ID'])))
+          PY
+      - name: Archive and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild archive -skipMacroValidation \
+            -scheme Swipterm -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath build/Swipterm-Sideload.xcarchive \
+            CODE_SIGNING_ALLOWED=NO SWIPTERM_BUILD_CONDITION=SIDELOAD \
+            "PRODUCT_BUNDLE_IDENTIFIER=$TEST_BUNDLE_ID" "INFOPLIST_KEY_CFBundleDisplayName=$TEST_APP_NAME" \
+            MARKETING_VERSION=0.1.1 "CURRENT_PROJECT_VERSION=$GITHUB_RUN_NUMBER"
+          go run ./internal/cmd/ci package
+      - name: Verify and stage the test package
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          unzip -q build/Swipterm.tipa -d "$tmp"
+          app="$tmp/Payload/Swipterm.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = "$TEST_BUNDLE_ID"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$app/Info.plist")" = "$TEST_APP_NAME"
+          codesign --verify --strict "$app"
+          mkdir -p build/keyboard-artifact
+          cp build/Swipterm.tipa build/keyboard-artifact/TerminalKeys.tipa
+          cd build/keyboard-artifact
+          shasum -a 256 TerminalKeys.tipa | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TerminalKeys-tipa
+          path: build/keyboard-artifact/
+          if-no-files-found: error
+          retention-days: 7

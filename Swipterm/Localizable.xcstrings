@@ -1,6 +1,42 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Keyboard Shortcuts Bar" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "快捷键栏" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "快捷鍵列" } }
+      }
+    },
+    "Shortcut Page" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "快捷键页" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "快捷鍵頁" } }
+      }
+    },
+    "Standard Keys" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "普通键" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "一般按鍵" } }
+      }
+    },
+    "Function Keys" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "功能键" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "功能鍵" } }
+      }
+    },
+    "Tap Edit and drag to reorder. The Fn and ABC buttons stay at the start of their pages." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "点按「编辑」后拖动排序。Fn 和 ABC 始终排在各自页面的第一位。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "點一下「編輯」後拖曳排序。Fn 和 ABC 一律排在各自頁面的第一個位置。" } }
+      }
+    },
+    "Reset Key Order for This Page" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "恢复本页默认顺序" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "恢復本頁預設順序" } }
+      }
+    },
     "" : {
 
     },

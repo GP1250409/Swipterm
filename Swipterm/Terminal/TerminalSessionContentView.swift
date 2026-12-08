@@ -20,7 +20,8 @@ struct TerminalSessionContentView: View {
                     surfaceView: session.surfaceView,
                     state: session.state,
                     isActive: isActive,
-                    isVisible: isVisible
+                    isVisible: isVisible,
+                    keyboardShortcutOrder: session.services.settings.keyboardShortcutOrder
                 )
                 .padding(.horizontal, UIDevice.current.userInterfaceIdiom == .pad ? 4 : 0)
                 if session.phase == .starting || session.phase == .running, !session.hasVisibleOutput || isEnablingJIT, !isBootFailed {

@@ -8,6 +8,7 @@ struct TerminalSurfaceView: View {
     let state: TerminalViewState
     let isActive: Bool
     let isVisible: Bool
+    let keyboardShortcutOrder: KeyboardShortcutOrder
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -17,6 +18,9 @@ struct TerminalSurfaceView: View {
             isActive: isActive,
             isVisible: isVisible
         )
+        .onChangeCompat(of: keyboardShortcutOrder, initial: true) { order in
+            surfaceView.setKeyboardShortcutOrder(order)
+        }
         .onChangeCompat(of: colorScheme, initial: true) { colorScheme in
             state.adopt(colorScheme: colorScheme)
         }
@@ -86,6 +90,16 @@ struct TerminalSurfaceView: View {
     }
 
     final class SurfaceView: UITerminalView {
+        private static let accessoryShortcutActionID = UIAction.Identifier("swipterm.accessory.shortcut")
+        private static let functionPageLabel = "Fn"
+        private static let normalPageLabel = "ABC"
+        private static let expandDetailsLabel = KeyboardShortcutOrder.expandDetailsKey
+        private static let functionKeys: [TerminalKey] = [
+            .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f10, .f11, .f12,
+        ]
+        private static let functionKeysByLabel: [String: TerminalKey] = Dictionary(
+            uniqueKeysWithValues: functionKeys.enumerated().map { ("F\($0.offset + 1)", $0.element) }
+        )
         private static let accessoryPasteActionID = UIAction.Identifier("swipterm.accessory.paste")
         private static let accessoryArrowDownActionID = UIAction.Identifier("swipterm.accessory.arrowDown")
         private static let accessoryPreKeyActionID = UIAction.Identifier("swipterm.accessory.preKey")
@@ -118,6 +132,8 @@ struct TerminalSurfaceView: View {
         private var wantsFocus = false
         private var needsFocusSync = false
         private var lastDirectTapPoint: CGPoint?
+        private var keyboardShortcutOrder = KeyboardShortcutOrder()
+        private var accessoryPage: KeyboardShortcutOrder.Page = .standard
         private var accessoryArrowRepeatTask: Task<Void, Never>?
         private var accessoryArrowDidRepeat = false
         private var floatingCursorAnchor: CGPoint?
@@ -145,6 +161,57 @@ struct TerminalSurfaceView: View {
             controller = state.controller
             configuration = state.configuration
             self.delegate = delegate
+            refreshAccessoryItems()
+        }
+
+        private static func shortcutItem(_ label: String) -> TerminalInputAccessoryItem {
+            // Never fall back to typing the label if Ghostty changes its button hierarchy.
+            .symbol("", presentation: .text(label))
+        }
+
+        func setKeyboardShortcutOrder(_ order: KeyboardShortcutOrder) {
+            guard keyboardShortcutOrder != order else { return }
+            keyboardShortcutOrder = order
+            refreshAccessoryItems()
+        }
+
+        private func refreshAccessoryItems() {
+            let keys = keyboardShortcutOrder.keys(on: accessoryPage)
+            let items: [TerminalInputAccessoryItem]
+            switch accessoryPage {
+            case .standard:
+                let defaults = [Self.shortcutItem(Self.expandDetailsLabel)] + TerminalInputAccessoryItem.defaultItems
+                let itemsByTitle = Dictionary(defaults.compactMap { item in item.title.map { ($0, item) } },
+                                              uniquingKeysWith: { first, _ in first })
+                var ordered = keys.compactMap { itemsByTitle[$0] }.makeIterator()
+                // Separators are decorative; keep their slots while the keys move.
+                items = [Self.shortcutItem(Self.functionPageLabel)] + defaults.compactMap { item in
+                    item == .divider ? TerminalInputAccessoryItem.divider : ordered.next()
+                }
+            case .function:
+                items = [Self.shortcutItem(Self.normalPageLabel)] + keys.map { Self.shortcutItem($0) }
+            }
+            guard inputAccessoryItems != items else { return }
+            inputAccessoryItems = items
+            // Both pages keep the page switch at the start of the scrollable row.
+            if let bar = super.inputAccessoryView {
+                scrollAccessoryToStart(in: bar)
+            }
+        }
+
+        private func selectAccessoryPage(functions: Bool) {
+            accessoryPage = functions ? .function : .standard
+            refreshAccessoryItems()
+        }
+
+        private func scrollAccessoryToStart(in view: UIView) {
+            if let scrollView = view as? UIScrollView {
+                scrollView.setContentOffset(CGPoint(x: -scrollView.adjustedContentInset.left, y: scrollView.contentOffset.y), animated: false)
+                return
+            }
+            for child in view.subviews {
+                scrollAccessoryToStart(in: child)
+            }
         }
 
         @available(*, unavailable)
@@ -386,10 +453,58 @@ struct TerminalSurfaceView: View {
             }
         }
 
+        private func handleAccessoryShortcut(_ label: String) {
+            switch label {
+            case Self.functionPageLabel:
+                selectAccessoryPage(functions: true)
+            case Self.normalPageLabel:
+                selectAccessoryPage(functions: false)
+            default:
+                let key: TerminalKey
+                let modifiers: TerminalInputModifiers
+                if label == Self.expandDetailsLabel {
+                    key = .o
+                    modifiers = .ctrl
+                } else if let functionKey = Self.functionKeysByLabel[label] {
+                    key = functionKey
+                    modifiers = []
+                } else {
+                    return
+                }
+                if markedTextRange != nil {
+                    unmarkText()
+                }
+                _ = withSuperInput { _ = sendKey(key, modifiers: modifiers) }
+                forgetTypedText()
+            }
+        }
+
         private func rebindAccessoryButtons(in root: UIView) {
             if let button = root as? UIButton {
                 let label = button.accessibilityLabel
-                if label == TerminalInputAccessoryItem.paste.title {
+                if let label, label == Self.functionPageLabel || label == Self.normalPageLabel ||
+                    label == Self.expandDetailsLabel || Self.functionKeysByLabel[label] != nil
+                {
+                    // These are display labels, never literal input. Replace Ghostty's symbol action.
+                    var hasCustomAction = false
+                    var existingActions: [UIAction] = []
+                    button.enumerateEventHandlers { action, _, event, _ in
+                        guard let action, event.contains(.touchUpInside) else { return }
+                        if action.identifier == Self.accessoryShortcutActionID {
+                            hasCustomAction = true
+                        } else {
+                            existingActions.append(action)
+                        }
+                    }
+                    if !hasCustomAction {
+                        for action in existingActions {
+                            button.removeAction(action, for: .touchUpInside)
+                        }
+                        button.addAction(UIAction(identifier: Self.accessoryShortcutActionID) { [weak self] _ in
+                            self?.handleAccessoryShortcut(label)
+                        }, for: .touchUpInside)
+                    }
+                } else if label == TerminalInputAccessoryItem.paste.title {
                     var hasCustomAction = false
                     var existingActions: [UIAction] = []
                     button.enumerateEventHandlers { action, _, event, _ in

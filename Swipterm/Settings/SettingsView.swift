@@ -46,6 +46,9 @@ struct SettingsView: View {
                         }
                     }
                     Section("Terminal") {
+                        NavigationLink("Keyboard Shortcuts Bar") {
+                            KeyboardShortcutOrderView(settings: settings)
+                        }
                         NavigationLink("Ghostty Configuration") {
                             GhosttyConfigurationView(settings: settings)
                         }
