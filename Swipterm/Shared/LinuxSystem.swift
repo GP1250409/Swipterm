@@ -80,53 +80,30 @@ final class LinuxSystem {
     #endif
 
     @PerceptionIgnored private let store: ContainerStore
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        @PerceptionIgnored private let location: HostLocation
-    #endif
+    @PerceptionIgnored private let location: HostLocation
     @PerceptionIgnored private let powerUsage: PowerUsageStore
     @PerceptionIgnored private let host: any HostIntegration
 
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        init(
-            store: ContainerStore,
-            location: HostLocation,
-            powerUsage: PowerUsageStore,
-            portForwarding: PortForwardingStore,
-            host: any HostIntegration
-        ) {
-            self.store = store
-            self.location = location
-            self.powerUsage = powerUsage
-            self.portForwarding = portForwarding
-            self.host = host
-            network = NetworkMonitor(store: portForwarding)
-            #if SWIPTERM_STORE_SCREENSHOTS && targetEnvironment(simulator)
-                state = StoreScreenshot.current == .setup ? .setup : .running
-            #else
-                isInBackground = UIApplication.shared.applicationState == .background
-                observeApplicationLifecycle()
-            #endif
-        }
-    #else
-        init(
-            store: ContainerStore,
-            powerUsage: PowerUsageStore,
-            portForwarding: PortForwardingStore,
-            host: any HostIntegration
-        ) {
-            self.store = store
-            self.powerUsage = powerUsage
-            self.portForwarding = portForwarding
-            self.host = host
-            network = NetworkMonitor(store: portForwarding)
-            #if SWIPTERM_STORE_SCREENSHOTS && targetEnvironment(simulator)
-                state = StoreScreenshot.current == .setup ? .setup : .running
-            #elseif canImport(UIKit)
-                isInBackground = UIApplication.shared.applicationState == .background
-                observeApplicationLifecycle()
-            #endif
-        }
-    #endif
+    init(
+        store: ContainerStore,
+        location: HostLocation,
+        powerUsage: PowerUsageStore,
+        portForwarding: PortForwardingStore,
+        host: any HostIntegration
+    ) {
+        self.store = store
+        self.location = location
+        self.powerUsage = powerUsage
+        self.portForwarding = portForwarding
+        self.host = host
+        network = NetworkMonitor(store: portForwarding)
+        #if SWIPTERM_STORE_SCREENSHOTS && targetEnvironment(simulator)
+            state = StoreScreenshot.current == .setup ? .setup : .running
+        #else
+            isInBackground = UIApplication.shared.applicationState == .background
+            observeApplicationLifecycle()
+        #endif
+    }
 
     func reclaimMemory() {
         runtime?.reclaimMemory()
@@ -291,7 +268,7 @@ final class LinuxSystem {
     }
 
     func guestActivityDidChange() {
-        #if (DEBUG || SIDELOAD || TESTFLIGHT) && (!SWIPTERM_STORE_SCREENSHOTS || !targetEnvironment(simulator))
+        #if !SWIPTERM_STORE_SCREENSHOTS || !targetEnvironment(simulator)
             location.updateContainerActive(state.runsGuest || store.creations.contains { $0.state == .running })
         #endif
         #if DEBUG || SIDELOAD
@@ -722,29 +699,27 @@ final class LinuxSystem {
                     self.handleWillEnterForeground()
                 }
             }
-            #if DEBUG || SIDELOAD || TESTFLIGHT
-                center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-                    MainActor.assumeIsolated {
-                        self.location.reconcile()
-                    }
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    self.location.reconcile()
                 }
-                location.onBackgroundKeepAliveChange = {
-                    if self.location.isKeepingBackgroundAlive {
-                        if self.isSuspended {
-                            let sampleDate = self.suspendedAt
-                            self.isSuspended = false
-                            self.suspendedAt = nil
-                            self.runtime?.resume()
-                            self.auxiliaryRuntime?.resume()
-                            if let sampleDate {
-                                self.enqueuePowerUsageFlush(isBackground: true, at: sampleDate)
-                            }
+            }
+            location.onBackgroundKeepAliveChange = {
+                if self.location.isKeepingBackgroundAlive {
+                    if self.isSuspended {
+                        let sampleDate = self.suspendedAt
+                        self.isSuspended = false
+                        self.suspendedAt = nil
+                        self.runtime?.resume()
+                        self.auxiliaryRuntime?.resume()
+                        if let sampleDate {
+                            self.enqueuePowerUsageFlush(isBackground: true, at: sampleDate)
                         }
-                    } else if self.isInBackground, self.backgroundTaskID == .invalid {
-                        self.suspendRuntimeIfNeeded()
                     }
+                } else if self.isInBackground, self.backgroundTaskID == .invalid {
+                    self.suspendRuntimeIfNeeded()
                 }
-            #endif
+            }
         }
 
         private func handleDidEnterBackground() {
@@ -757,25 +732,15 @@ final class LinuxSystem {
             guard backgroundTaskID == .invalid else { return }
             backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "Swipterm.LinuxRuntime") {
                 MainActor.assumeIsolated {
-                    #if DEBUG || SIDELOAD || TESTFLIGHT
-                        if !self.location.isKeepingBackgroundAlive {
-                            self.suspendRuntimeIfNeeded()
-                        }
-                    #else
+                    if !self.location.isKeepingBackgroundAlive {
                         self.suspendRuntimeIfNeeded()
-                    #endif
+                    }
                     self.endBackgroundTaskIfNeeded()
                 }
             }
-            #if DEBUG || SIDELOAD || TESTFLIGHT
-                if backgroundTaskID == .invalid, !location.isKeepingBackgroundAlive {
-                    suspendRuntimeIfNeeded()
-                }
-            #else
-                if backgroundTaskID == .invalid {
-                    suspendRuntimeIfNeeded()
-                }
-            #endif
+            if backgroundTaskID == .invalid, !location.isKeepingBackgroundAlive {
+                suspendRuntimeIfNeeded()
+            }
         }
 
         private func handleWillEnterForeground() {

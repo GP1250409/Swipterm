@@ -1,6 +1,4 @@
-#if DEBUG || SIDELOAD || TESTFLIGHT
-    import CoreLocation
-#endif
+import CoreLocation
 import Foundation
 import SwiptermKit
 
@@ -11,9 +9,7 @@ nonisolated struct HostCommands: Sendable {
     let fonts: ImportedFontStore
     let powerUsage: PowerUsageStore
     let sessionManager: TerminalSessionManager?
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        let location: HostLocation
-    #endif
+    let location: HostLocation
     #if DEBUG || SIDELOAD
         let jit: SwiptJIT
     #endif
@@ -34,13 +30,11 @@ nonisolated struct HostCommands: Sendable {
         ("--help", "Show help"),
     ]
 
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        private static let caffeinateModes: [(value: String, description: String)] = [
-            ("on", "Enable background execution"),
-            ("off", "Disable background execution"),
-            ("status", "Show current status"),
-        ]
-    #endif
+    private static let caffeinateModes: [(value: String, description: String)] = [
+        ("on", "Enable background execution"),
+        ("off", "Disable background execution"),
+        ("status", "Show current status"),
+    ]
 
     private static let completionShells: [(value: String, description: String)] = [
         ("bash", "Bash completion script"),
@@ -62,10 +56,8 @@ nonisolated struct HostCommands: Sendable {
             ("save", "<file...>", "Save files to the host"),
             ("pick", "[options] [<dest>]", "Import files or photos from the host"),
         ]
-        #if DEBUG || SIDELOAD || TESTFLIGHT
-            list.append(("location", "[options]", "Read device location"))
-            list.append(("caffeinate", "[\(caffeinateModes.map(\.value).joined(separator: "|"))]", "Manage background execution"))
-        #endif
+        list.append(("location", "[options]", "Read device location"))
+        list.append(("caffeinate", "[\(caffeinateModes.map(\.value).joined(separator: "|"))]", "Manage background execution"))
         #if DEBUG || SIDELOAD
             list.append(("jit", "[status|on|off|token <token>]", "Manage JIT compilation"))
             if HostExecution.isAvailable {
@@ -87,24 +79,22 @@ nonisolated struct HostCommands: Sendable {
         return list
     }
 
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        private static let accuracyLevels: [(value: String, description: String)] = [
-            ("reduced", "Reduced (~5 km, lowest power)"),
-            ("3km", "Three kilometers"),
-            ("1km", "One kilometer"),
-            ("100m", "Hundred meters"),
-            ("10m", "Nearest ten meters"),
-            ("best", "Best accuracy"),
-            ("nav", "Best for navigation"),
-        ]
+    private static let accuracyLevels: [(value: String, description: String)] = [
+        ("reduced", "Reduced (~5 km, lowest power)"),
+        ("3km", "Three kilometers"),
+        ("1km", "One kilometer"),
+        ("100m", "Hundred meters"),
+        ("10m", "Nearest ten meters"),
+        ("best", "Best accuracy"),
+        ("nav", "Best for navigation"),
+    ]
 
-        private static let locationOptions: [(short: Character, long: String, value: String?, description: String)] = [
-            ("w", "watch", nil, "Stream location updates continuously"),
-            ("a", "accuracy", "<level>", "Desired location accuracy"),
-            ("j", "json", nil, "Format output as JSON lines"),
-            ("h", "help", nil, "Show help"),
-        ]
-    #endif
+    private static let locationOptions: [(short: Character, long: String, value: String?, description: String)] = [
+        ("w", "watch", nil, "Stream location updates continuously"),
+        ("a", "accuracy", "<level>", "Desired location accuracy"),
+        ("j", "json", nil, "Format output as JSON lines"),
+        ("h", "help", nil, "Show help"),
+    ]
 
     private static let swiptermUsage = usage("swipterm <command> [options]", [
         ("commands", (commands + [("help", "[command]", "Show help for a command")]).map {
@@ -112,16 +102,14 @@ nonisolated struct HostCommands: Sendable {
         }),
     ])
 
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        private static let locationUsage = usage("swipterm location [options]", [
-            ("options", locationOptions.map { option in
-                ("-\(option.short), --\(option.long)" + (option.value.map { " \($0)" } ?? ""), option.description)
-            }),
-            ("levels", accuracyLevels.map { ($0.value, $0.description) }),
-        ])
+    private static let locationUsage = usage("swipterm location [options]", [
+        ("options", locationOptions.map { option in
+            ("-\(option.short), --\(option.long)" + (option.value.map { " \($0)" } ?? ""), option.description)
+        }),
+        ("levels", accuracyLevels.map { ($0.value, $0.description) }),
+    ])
 
-        private static let caffeinateUsage = commandUsage("caffeinate")
-    #endif
+    private static let caffeinateUsage = commandUsage("caffeinate")
     private static let completionUsage = commandUsage("completion")
 
     static func usage(_ synopsis: String, _ sections: [(title: String, rows: [(syntax: String, description: String)])]) -> String {
@@ -142,29 +130,27 @@ nonisolated struct HostCommands: Sendable {
         return command.arguments.isEmpty ? "usage: \(prefix)\n" : "usage: \(prefix) \(command.arguments)\n"
     }
 
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        private struct LocationOptions: Sendable {
-            var watch = false
-            var accuracy: HostLocation.Accuracy?
-            var json = false
-            var help = false
-        }
+    private struct LocationOptions: Sendable {
+        var watch = false
+        var accuracy: HostLocation.Accuracy?
+        var json = false
+        var help = false
+    }
 
-        private struct LocationPayload: Encodable {
-            let latitude: Double
-            let longitude: Double
-            let horizontalAccuracy: Double
-            let altitude: Double?
-            let verticalAccuracy: Double?
-            let speed: Double?
-            let speedAccuracy: Double?
-            let course: Double?
-            let courseAccuracy: Double?
-            let floor: Int?
-            let accuracyAuthorization: String
-            let timestamp: String
-        }
-    #endif
+    private struct LocationPayload: Encodable {
+        let latitude: Double
+        let longitude: Double
+        let horizontalAccuracy: Double
+        let altitude: Double?
+        let verticalAccuracy: Double?
+        let speed: Double?
+        let speedAccuracy: Double?
+        let course: Double?
+        let courseAccuracy: Double?
+        let floor: Int?
+        let accuracyAuthorization: String
+        let timestamp: String
+    }
 
     func register(on runtime: LinuxRuntime) async throws {
         try await runtime.registerCommand(named: "swipterm") { invocation in
@@ -225,12 +211,10 @@ nonisolated struct HostCommands: Sendable {
             return try await handleSave(invocation, arguments: rest)
         case "pick":
             return try await handlePick(invocation, arguments: rest)
-        #if DEBUG || SIDELOAD || TESTFLIGHT
-            case "location":
-                return try await handleLocation(invocation, arguments: rest)
-            case "caffeinate":
-                return try await handleCaffeinate(invocation, arguments: rest)
-        #endif
+        case "location":
+            return try await handleLocation(invocation, arguments: rest)
+        case "caffeinate":
+            return try await handleCaffeinate(invocation, arguments: rest)
         #if DEBUG || SIDELOAD
             case "jit":
                 return try await handleJIT(invocation, arguments: rest)
@@ -266,14 +250,12 @@ nonisolated struct HostCommands: Sendable {
     }
 
     private static func conditionalHelpText(for topic: String) -> String? {
-        #if DEBUG || SIDELOAD || TESTFLIGHT
-            if topic == "location" {
-                return locationUsage
-            }
-            if topic == "caffeinate" {
-                return caffeinateUsage
-            }
-        #endif
+        if topic == "location" {
+            return locationUsage
+        }
+        if topic == "caffeinate" {
+            return caffeinateUsage
+        }
         #if DEBUG || SIDELOAD
             if topic == "jit" {
                 return jitUsage
@@ -285,42 +267,40 @@ nonisolated struct HostCommands: Sendable {
         return nil
     }
 
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        private func handleCaffeinate(
-            _ invocation: HostCommandInvocation,
-            arguments: ArraySlice<String>
-        ) async throws -> Int32 {
-            if arguments.count > 1 {
-                try await invocation.standardError.write(Data(Self.caffeinateUsage.utf8))
-                return 2
-            }
-            switch arguments.first {
-            case nil, "on":
-                do {
-                    try await location.enableCaffeinateFromCommand()
-                    return 0
-                } catch is CancellationError {
-                    return 1
-                } catch {
-                    try await invocation.standardError.write(Data("swipterm caffeinate: \(error.localizedDescription)\n".utf8))
-                    return 1
-                }
-            case "off":
-                await location.setCaffeinateEnabled(false)
-                return 0
-            case "status":
-                let enabled = await MainActor.run { settings.isCaffeinateEnabled }
-                try await invocation.standardOutput.write(Data((enabled ? "enabled\n" : "disabled\n").utf8))
-                return 0
-            case "-h", "--help":
-                try await invocation.standardOutput.write(Data(Self.caffeinateUsage.utf8))
-                return 0
-            default:
-                try await invocation.standardError.write(Data(Self.caffeinateUsage.utf8))
-                return 2
-            }
+    private func handleCaffeinate(
+        _ invocation: HostCommandInvocation,
+        arguments: ArraySlice<String>
+    ) async throws -> Int32 {
+        if arguments.count > 1 {
+            try await invocation.standardError.write(Data(Self.caffeinateUsage.utf8))
+            return 2
         }
-    #endif
+        switch arguments.first {
+        case nil, "on":
+            do {
+                try await location.enableCaffeinateFromCommand()
+                return 0
+            } catch is CancellationError {
+                return 1
+            } catch {
+                try await invocation.standardError.write(Data("swipterm caffeinate: \(error.localizedDescription)\n".utf8))
+                return 1
+            }
+        case "off":
+            await location.setCaffeinateEnabled(false)
+            return 0
+        case "status":
+            let enabled = await MainActor.run { settings.isCaffeinateEnabled }
+            try await invocation.standardOutput.write(Data((enabled ? "enabled\n" : "disabled\n").utf8))
+            return 0
+        case "-h", "--help":
+            try await invocation.standardOutput.write(Data(Self.caffeinateUsage.utf8))
+            return 0
+        default:
+            try await invocation.standardError.write(Data(Self.caffeinateUsage.utf8))
+            return 2
+        }
+    }
 
     private static func handleCompletion(
         _ invocation: HostCommandInvocation,
@@ -502,287 +482,283 @@ nonisolated struct HostCommands: Sendable {
                 return hostCompletionCandidates(for: Array(words.dropFirst()))
         #endif
 
-        #if DEBUG || SIDELOAD || TESTFLIGHT
-            case "caffeinate":
-                if current.hasPrefix("-") {
-                    return helpFlags.filter { $0.value.hasPrefix(current) }
-                }
-                guard words.count == 2 else { return [] }
-                return caffeinateModes.filter { $0.value.hasPrefix(current) }
+        case "caffeinate":
+            if current.hasPrefix("-") {
+                return helpFlags.filter { $0.value.hasPrefix(current) }
+            }
+            guard words.count == 2 else { return [] }
+            return caffeinateModes.filter { $0.value.hasPrefix(current) }
 
-            case "location":
-                if let previous, previous == "--accuracy" || isShortAccuracyOption(previous) {
-                    return accuracyLevels.filter { $0.value.hasPrefix(current) }
-                }
-                if current.hasPrefix("--accuracy=") {
-                    let prefix = String(current.dropFirst("--accuracy=".count))
-                    return accuracyLevels
-                        .filter { $0.value.hasPrefix(prefix) }
-                        .map { ("--accuracy=\($0.value)", $0.description) }
-                }
-                if current.hasPrefix("-a"), !current.hasPrefix("--"), current.count > 2 {
-                    let prefix = String(current.dropFirst(2))
-                    return accuracyLevels
-                        .filter { $0.value.hasPrefix(prefix) }
-                        .map { ("-a\($0.value)", $0.description) }
-                }
+        case "location":
+            if let previous, previous == "--accuracy" || isShortAccuracyOption(previous) {
+                return accuracyLevels.filter { $0.value.hasPrefix(current) }
+            }
+            if current.hasPrefix("--accuracy=") {
+                let prefix = String(current.dropFirst("--accuracy=".count))
+                return accuracyLevels
+                    .filter { $0.value.hasPrefix(prefix) }
+                    .map { ("--accuracy=\($0.value)", $0.description) }
+            }
+            if current.hasPrefix("-a"), !current.hasPrefix("--"), current.count > 2 {
+                let prefix = String(current.dropFirst(2))
+                return accuracyLevels
+                    .filter { $0.value.hasPrefix(prefix) }
+                    .map { ("-a\($0.value)", $0.description) }
+            }
 
-                func hasShortFlag(_ ch: Character) -> Bool {
-                    prior.contains { token in
-                        guard token.hasPrefix("-"), !token.hasPrefix("--"), token.count > 1 else { return false }
-                        if let aIndex = token.dropFirst().firstIndex(of: "a") {
-                            return token[token.index(after: token.startIndex) ... aIndex].contains(ch)
-                        }
-                        return token.dropFirst().contains(ch)
+            func hasShortFlag(_ ch: Character) -> Bool {
+                prior.contains { token in
+                    guard token.hasPrefix("-"), !token.hasPrefix("--"), token.count > 1 else { return false }
+                    if let aIndex = token.dropFirst().firstIndex(of: "a") {
+                        return token[token.index(after: token.startIndex) ... aIndex].contains(ch)
                     }
+                    return token.dropFirst().contains(ch)
                 }
+            }
 
-                let includeShort = current.hasPrefix("-") && !current.hasPrefix("--")
-                var flags: [(value: String, description: String)] = []
-                for option in locationOptions {
-                    let long = "--\(option.long)"
-                    guard !prior.contains(where: { $0 == long || $0.hasPrefix(long + "=") }), !hasShortFlag(option.short) else { continue }
-                    if includeShort {
-                        flags.append(("-\(option.short)", option.description))
-                    }
-                    flags.append((long, option.description))
+            let includeShort = current.hasPrefix("-") && !current.hasPrefix("--")
+            var flags: [(value: String, description: String)] = []
+            for option in locationOptions {
+                let long = "--\(option.long)"
+                guard !prior.contains(where: { $0 == long || $0.hasPrefix(long + "=") }), !hasShortFlag(option.short) else { continue }
+                if includeShort {
+                    flags.append(("-\(option.short)", option.description))
                 }
-                return flags.filter { $0.value.hasPrefix(current) }
-        #endif
+                flags.append((long, option.description))
+            }
+            return flags.filter { $0.value.hasPrefix(current) }
 
         default:
             return []
         }
     }
 
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        private func handleLocation(
-            _ invocation: HostCommandInvocation,
-            arguments: ArraySlice<String>
-        ) async throws -> Int32 {
-            let options: LocationOptions
-            do {
-                options = try Self.parseLocationOptions(arguments)
-            } catch let error as Failure {
-                try await invocation.standardError.write(Data("swipterm location: \(error.message)\n\(Self.locationUsage)".utf8))
-                return 2
-            }
-            if options.help {
-                try await invocation.standardOutput.write(Data(Self.locationUsage.utf8))
-                return 0
-            }
-
-            do {
-                try await location.prepareAccess(accuracy: options.accuracy)
-                if options.watch {
-                    try await streamLocations(invocation, options: options)
-                } else {
-                    let (location, accuracyAuth) = try await location.nextLocation(accuracy: options.accuracy)
-                    try await Self.writeLocation(location, accuracyAuthorization: accuracyAuth, json: options.json, to: invocation.standardOutput)
-                }
-                return 0
-            } catch let error as LinuxError where error == .EPIPE {
-                return 0
-            } catch is CancellationError {
-                return 1
-            } catch {
-                try await invocation.standardError.write(Data("swipterm location: \(error.localizedDescription)\n".utf8))
-                return 1
-            }
+    private func handleLocation(
+        _ invocation: HostCommandInvocation,
+        arguments: ArraySlice<String>
+    ) async throws -> Int32 {
+        let options: LocationOptions
+        do {
+            options = try Self.parseLocationOptions(arguments)
+        } catch let error as Failure {
+            try await invocation.standardError.write(Data("swipterm location: \(error.message)\n\(Self.locationUsage)".utf8))
+            return 2
+        }
+        if options.help {
+            try await invocation.standardOutput.write(Data(Self.locationUsage.utf8))
+            return 0
         }
 
-        private static func parseLocationOptions(_ arguments: ArraySlice<String>) throws -> LocationOptions {
-            var options = LocationOptions()
-            var index = arguments.startIndex
-            while index < arguments.endIndex {
-                let argument = arguments[index]
-                index = arguments.index(after: index)
-                if argument == "--" {
-                    if index < arguments.endIndex {
-                        throw Failure(message: "unexpected argument: \(arguments[index])")
-                    }
-                    break
+        do {
+            try await location.prepareAccess(accuracy: options.accuracy)
+            if options.watch {
+                try await streamLocations(invocation, options: options)
+            } else {
+                let (location, accuracyAuth) = try await location.nextLocation(accuracy: options.accuracy)
+                try await Self.writeLocation(location, accuracyAuthorization: accuracyAuth, json: options.json, to: invocation.standardOutput)
+            }
+            return 0
+        } catch let error as LinuxError where error == .EPIPE {
+            return 0
+        } catch is CancellationError {
+            return 1
+        } catch {
+            try await invocation.standardError.write(Data("swipterm location: \(error.localizedDescription)\n".utf8))
+            return 1
+        }
+    }
+
+    private static func parseLocationOptions(_ arguments: ArraySlice<String>) throws -> LocationOptions {
+        var options = LocationOptions()
+        var index = arguments.startIndex
+        while index < arguments.endIndex {
+            let argument = arguments[index]
+            index = arguments.index(after: index)
+            if argument == "--" {
+                if index < arguments.endIndex {
+                    throw Failure(message: "unexpected argument: \(arguments[index])")
                 }
-                if argument.hasPrefix("--") {
-                    if let equals = argument.firstIndex(of: "=") {
-                        let flag = argument[..<equals]
-                        let value = String(argument[argument.index(after: equals)...])
-                        guard flag == "--accuracy" else {
-                            throw Failure(message: "unknown option: \(flag)")
-                        }
-                        guard let accuracy = HostLocation.Accuracy(argument: value) else {
-                            throw Failure(message: "invalid accuracy: \(value)")
-                        }
-                        options.accuracy = accuracy
-                        continue
+                break
+            }
+            if argument.hasPrefix("--") {
+                if let equals = argument.firstIndex(of: "=") {
+                    let flag = argument[..<equals]
+                    let value = String(argument[argument.index(after: equals)...])
+                    guard flag == "--accuracy" else {
+                        throw Failure(message: "unknown option: \(flag)")
                     }
-                    switch argument {
-                    case "--watch":
+                    guard let accuracy = HostLocation.Accuracy(argument: value) else {
+                        throw Failure(message: "invalid accuracy: \(value)")
+                    }
+                    options.accuracy = accuracy
+                    continue
+                }
+                switch argument {
+                case "--watch":
+                    options.watch = true
+                case "--json":
+                    options.json = true
+                case "--help":
+                    options.help = true
+                case "--accuracy":
+                    guard index < arguments.endIndex else {
+                        throw Failure(message: "missing value for --accuracy")
+                    }
+                    let value = arguments[index]
+                    index = arguments.index(after: index)
+                    guard let accuracy = HostLocation.Accuracy(argument: value) else {
+                        throw Failure(message: "invalid accuracy: \(value)")
+                    }
+                    options.accuracy = accuracy
+                default:
+                    throw Failure(message: "unknown option: \(argument)")
+                }
+                continue
+            }
+            if argument.hasPrefix("-"), argument.count > 1 {
+                var chars = argument.dropFirst()[...]
+                while let flag = chars.popFirst() {
+                    switch flag {
+                    case "w":
                         options.watch = true
-                    case "--json":
+                    case "j":
                         options.json = true
-                    case "--help":
+                    case "h":
                         options.help = true
-                    case "--accuracy":
-                        guard index < arguments.endIndex else {
-                            throw Failure(message: "missing value for --accuracy")
+                    case "a":
+                        let value: String
+                        if !chars.isEmpty {
+                            value = String(chars)
+                            chars = chars[chars.endIndex...]
+                        } else {
+                            guard index < arguments.endIndex else {
+                                throw Failure(message: "missing value for -a")
+                            }
+                            value = arguments[index]
+                            index = arguments.index(after: index)
                         }
-                        let value = arguments[index]
-                        index = arguments.index(after: index)
                         guard let accuracy = HostLocation.Accuracy(argument: value) else {
                             throw Failure(message: "invalid accuracy: \(value)")
                         }
                         options.accuracy = accuracy
                     default:
-                        throw Failure(message: "unknown option: \(argument)")
+                        throw Failure(message: "unknown option: -\(flag)")
                     }
-                    continue
                 }
-                if argument.hasPrefix("-"), argument.count > 1 {
-                    var chars = argument.dropFirst()[...]
-                    while let flag = chars.popFirst() {
-                        switch flag {
-                        case "w":
-                            options.watch = true
-                        case "j":
-                            options.json = true
-                        case "h":
-                            options.help = true
-                        case "a":
-                            let value: String
-                            if !chars.isEmpty {
-                                value = String(chars)
-                                chars = chars[chars.endIndex...]
-                            } else {
-                                guard index < arguments.endIndex else {
-                                    throw Failure(message: "missing value for -a")
-                                }
-                                value = arguments[index]
-                                index = arguments.index(after: index)
-                            }
-                            guard let accuracy = HostLocation.Accuracy(argument: value) else {
-                                throw Failure(message: "invalid accuracy: \(value)")
-                            }
-                            options.accuracy = accuracy
-                        default:
-                            throw Failure(message: "unknown option: -\(flag)")
-                        }
-                    }
-                    continue
-                }
-                throw Failure(message: "unexpected argument: \(argument)")
+                continue
             }
-            return options
+            throw Failure(message: "unexpected argument: \(argument)")
         }
+        return options
+    }
 
-        private static func isShortAccuracyOption(_ token: String) -> Bool {
-            guard token.hasPrefix("-"), !token.hasPrefix("--"), token.count >= 2 else { return false }
-            let flags = token.dropFirst()
-            guard flags.last == "a" else { return false }
-            return flags.dropLast().allSatisfy { flag in locationOptions.contains { $0.short == flag && $0.value == nil } }
-        }
+    private static func isShortAccuracyOption(_ token: String) -> Bool {
+        guard token.hasPrefix("-"), !token.hasPrefix("--"), token.count >= 2 else { return false }
+        let flags = token.dropFirst()
+        guard flags.last == "a" else { return false }
+        return flags.dropLast().allSatisfy { flag in locationOptions.contains { $0.short == flag && $0.value == nil } }
+    }
 
-        private final class StreamLeaseState: @unchecked Sendable {
-            private let lock = NSLock()
-            private var leaseID: UUID?
-            private var terminated = false
+    private final class StreamLeaseState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var leaseID: UUID?
+        private var terminated = false
 
-            func attach(_ id: UUID) -> Bool {
-                lock.withLock {
-                    guard !terminated else { return false }
-                    leaseID = id
-                    return true
-                }
-            }
-
-            func terminate() -> UUID? {
-                lock.withLock {
-                    terminated = true
-                    let id = leaseID
-                    leaseID = nil
-                    return id
-                }
+        func attach(_ id: UUID) -> Bool {
+            lock.withLock {
+                guard !terminated else { return false }
+                leaseID = id
+                return true
             }
         }
 
-        private func streamLocations(
-            _ invocation: HostCommandInvocation,
-            options: LocationOptions
-        ) async throws {
-            let stream = AsyncThrowingStream<(CLLocation, CLAccuracyAuthorization), any Error> { continuation in
-                let state = StreamLeaseState()
-                continuation.onTermination = { _ in
-                    if let leaseID = state.terminate() {
-                        Task { @MainActor in
-                            location.removeLease(leaseID)
-                        }
-                    }
-                }
-                Task { @MainActor in
-                    let leaseID = location.addLease(accuracy: options.accuracy) { result in
-                        switch result {
-                        case let .success(value):
-                            continuation.yield(value)
-                        case let .failure(error):
-                            continuation.finish(throwing: error)
-                        }
-                    }
-                    if !state.attach(leaseID) {
+        func terminate() -> UUID? {
+            lock.withLock {
+                terminated = true
+                let id = leaseID
+                leaseID = nil
+                return id
+            }
+        }
+    }
+
+    private func streamLocations(
+        _ invocation: HostCommandInvocation,
+        options: LocationOptions
+    ) async throws {
+        let stream = AsyncThrowingStream<(CLLocation, CLAccuracyAuthorization), any Error> { continuation in
+            let state = StreamLeaseState()
+            continuation.onTermination = { _ in
+                if let leaseID = state.terminate() {
+                    Task { @MainActor in
                         location.removeLease(leaseID)
                     }
                 }
             }
-            for try await (location, accuracyAuth) in stream {
-                try Task.checkCancellation()
-                try await Self.writeLocation(location, accuracyAuthorization: accuracyAuth, json: options.json, to: invocation.standardOutput)
+            Task { @MainActor in
+                let leaseID = location.addLease(accuracy: options.accuracy) { result in
+                    switch result {
+                    case let .success(value):
+                        continuation.yield(value)
+                    case let .failure(error):
+                        continuation.finish(throwing: error)
+                    }
+                }
+                if !state.attach(leaseID) {
+                    location.removeLease(leaseID)
+                }
             }
         }
+        for try await (location, accuracyAuth) in stream {
+            try Task.checkCancellation()
+            try await Self.writeLocation(location, accuracyAuthorization: accuracyAuth, json: options.json, to: invocation.standardOutput)
+        }
+    }
 
-        private static func writeLocation(
-            _ location: CLLocation,
-            accuracyAuthorization: CLAccuracyAuthorization,
-            json: Bool,
-            to output: LinuxPipeWriter
-        ) async throws {
-            let line: Data
-            if json {
-                let hasVertical = location.verticalAccuracy >= 0
-                let hasSpeed = location.speed >= 0
-                let hasSpeedAccuracy = location.speedAccuracy >= 0
-                let hasCourse = location.course >= 0
-                let hasCourseAccuracy = location.courseAccuracy >= 0
-                let payload = LocationPayload(
-                    latitude: location.coordinate.latitude,
-                    longitude: location.coordinate.longitude,
-                    horizontalAccuracy: location.horizontalAccuracy,
-                    altitude: hasVertical ? location.altitude : nil,
-                    verticalAccuracy: hasVertical ? location.verticalAccuracy : nil,
-                    speed: hasSpeed ? location.speed : nil,
-                    speedAccuracy: hasSpeedAccuracy ? location.speedAccuracy : nil,
-                    course: hasCourse ? location.course : nil,
-                    courseAccuracy: hasCourseAccuracy ? location.courseAccuracy : nil,
-                    floor: location.floor?.level,
-                    accuracyAuthorization: accuracyAuthorization == .fullAccuracy ? "full" : "reduced",
-                    timestamp: location.timestamp.ISO8601Format()
-                )
-                let encoder = JSONEncoder()
-                var encoded = try encoder.encode(payload)
-                encoded.append(0x0A)
-                line = encoded
-            } else {
-                var parts = [
-                    String(format: "%.6f,%.6f", location.coordinate.latitude, location.coordinate.longitude),
-                    String(format: "±%.1fm", location.horizontalAccuracy),
-                ]
-                if location.verticalAccuracy >= 0 {
-                    parts.append(String(format: "alt %.1fm", location.altitude))
-                }
-                if accuracyAuthorization != .fullAccuracy {
-                    parts.append("(reduced)")
-                }
-                line = Data((parts.joined(separator: " ") + "\n").utf8)
+    private static func writeLocation(
+        _ location: CLLocation,
+        accuracyAuthorization: CLAccuracyAuthorization,
+        json: Bool,
+        to output: LinuxPipeWriter
+    ) async throws {
+        let line: Data
+        if json {
+            let hasVertical = location.verticalAccuracy >= 0
+            let hasSpeed = location.speed >= 0
+            let hasSpeedAccuracy = location.speedAccuracy >= 0
+            let hasCourse = location.course >= 0
+            let hasCourseAccuracy = location.courseAccuracy >= 0
+            let payload = LocationPayload(
+                latitude: location.coordinate.latitude,
+                longitude: location.coordinate.longitude,
+                horizontalAccuracy: location.horizontalAccuracy,
+                altitude: hasVertical ? location.altitude : nil,
+                verticalAccuracy: hasVertical ? location.verticalAccuracy : nil,
+                speed: hasSpeed ? location.speed : nil,
+                speedAccuracy: hasSpeedAccuracy ? location.speedAccuracy : nil,
+                course: hasCourse ? location.course : nil,
+                courseAccuracy: hasCourseAccuracy ? location.courseAccuracy : nil,
+                floor: location.floor?.level,
+                accuracyAuthorization: accuracyAuthorization == .fullAccuracy ? "full" : "reduced",
+                timestamp: location.timestamp.ISO8601Format()
+            )
+            let encoder = JSONEncoder()
+            var encoded = try encoder.encode(payload)
+            encoded.append(0x0A)
+            line = encoded
+        } else {
+            var parts = [
+                String(format: "%.6f,%.6f", location.coordinate.latitude, location.coordinate.longitude),
+                String(format: "±%.1fm", location.horizontalAccuracy),
+            ]
+            if location.verticalAccuracy >= 0 {
+                parts.append(String(format: "alt %.1fm", location.altitude))
             }
-            try await output.write(line)
+            if accuracyAuthorization != .fullAccuracy {
+                parts.append("(reduced)")
+            }
+            line = Data((parts.joined(separator: " ") + "\n").utf8)
         }
-    #endif
+        try await output.write(line)
+    }
 }

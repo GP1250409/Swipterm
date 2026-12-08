@@ -7,9 +7,7 @@ final class AppHostIntegration: HostIntegration {
     private let store: ContainerStore
     private let settings: AppSettings
     private let fonts: ImportedFontStore
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        private let location: HostLocation
-    #endif
+    private let location: HostLocation
     #if DEBUG || SIDELOAD
         private let jit: SwiptJIT
     #endif
@@ -43,7 +41,7 @@ final class AppHostIntegration: HostIntegration {
             self.catalog = catalog
             self.powerUsage = powerUsage
         }
-    #elseif TESTFLIGHT
+    #else
         init(
             store: ContainerStore,
             settings: AppSettings,
@@ -59,26 +57,6 @@ final class AppHostIntegration: HostIntegration {
             self.settings = settings
             self.fonts = fonts
             self.location = location
-            self.hostMounts = hostMounts
-            hostClipboard = clipboard
-            self.pasteStaging = pasteStaging
-            self.catalog = catalog
-            self.powerUsage = powerUsage
-        }
-    #else
-        init(
-            store: ContainerStore,
-            settings: AppSettings,
-            fonts: ImportedFontStore,
-            hostMounts: HostMountStore,
-            clipboard: HostClipboard,
-            pasteStaging: HostPasteStaging,
-            catalog: LinuxDistributionCatalogStore,
-            powerUsage: PowerUsageStore
-        ) {
-            self.store = store
-            self.settings = settings
-            self.fonts = fonts
             self.hostMounts = hostMounts
             hostClipboard = clipboard
             self.pasteStaging = pasteStaging
@@ -105,18 +83,6 @@ final class AppHostIntegration: HostIntegration {
                 hostMounts: hostMounts,
                 catalog: catalog
             )
-        #elseif TESTFLIGHT
-            let commands = HostCommands(
-                system: system,
-                store: store,
-                settings: settings,
-                fonts: fonts,
-                powerUsage: powerUsage,
-                sessionManager: sessionManager,
-                location: location,
-                hostMounts: hostMounts,
-                catalog: catalog
-            )
         #else
             let commands = HostCommands(
                 system: system,
@@ -125,6 +91,7 @@ final class AppHostIntegration: HostIntegration {
                 fonts: fonts,
                 powerUsage: powerUsage,
                 sessionManager: sessionManager,
+                location: location,
                 hostMounts: hostMounts,
                 catalog: catalog
             )

@@ -34,11 +34,9 @@ struct SwiptermApp: App {
             .environment(services.catalog)
             .environment(services.fonts)
             .environment(services.hostMounts)
-            #if DEBUG || SIDELOAD || TESTFLIGHT
-                .environment(services.location)
-            #endif
+            .environment(services.location)
             #if DEBUG || SIDELOAD
-            .environment(services.jit)
+                .environment(services.jit)
             #endif
         }
     }

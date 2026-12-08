@@ -16,7 +16,6 @@
 		<string>_swipt._tcp</string>
 		<string>_adb-tls-connect._tcp</string>
 	</array>
-#if defined(DEBUG) || defined(SIDELOAD) || defined(TESTFLIGHT)
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Linux programs in Swipterm can access your location, including in the background.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
@@ -30,7 +29,6 @@
 	<array>
 		<string>location</string>
 	</array>
-#endif
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

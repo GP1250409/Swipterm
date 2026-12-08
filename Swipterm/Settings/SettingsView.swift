@@ -5,26 +5,30 @@ import UIKit
 struct SettingsView: View {
     @Environment(ContainerStore.self) private var store
     @Environment(AppSettings.self) private var settings
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        @Environment(HostLocation.self) private var location
-    #endif
+    @Environment(HostLocation.self) private var location
     let dismiss: () -> Void
     @State private var path: [ContainerRoute] = []
     @State private var isImportingContainer = false
 
     var body: some View {
         WithPerceptionTracking {
-            #if DEBUG || SIDELOAD || TESTFLIGHT
-                @Perception.Bindable var location = location
-            #endif
+            @Perception.Bindable var location = location
             NavigationStackCompat(path: $path) {
                 Form {
-                    #if DEBUG || SIDELOAD || TESTFLIGHT
+                    #if DEBUG || SIDELOAD
                         Section("Engine") {
-                            #if DEBUG || SIDELOAD
-                                JITRow()
-                            #endif
+                            JITRow()
                             caffeinateToggle
+                        }
+                    #elseif TESTFLIGHT
+                        Section("Engine") {
+                            caffeinateToggle
+                        }
+                    #else
+                        if settings.isCaffeinateAvailable {
+                            Section("Engine") {
+                                caffeinateToggle
+                            }
                         }
                     #endif
                     ContainerListSection {
@@ -58,16 +62,13 @@ struct SettingsView: View {
                 .modifier(ContainerImporterModifier(isPresented: $isImportingContainer) { creation in
                     path.append(.creation(creation.id))
                 })
-                #if DEBUG || SIDELOAD || TESTFLIGHT
                 .alert("No Location Access", isPresented: $location.isPresentingDeniedAlert) {
                     Button("Open Settings") {
                         UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
                     }
                     Button("OK", role: .cancel) {}
                 }
-                #endif
             }
-            #if DEBUG || SIDELOAD || TESTFLIGHT
             .onAppear {
                 location.isSettingsVisible = true
             }
@@ -75,19 +76,16 @@ struct SettingsView: View {
                 location.isSettingsVisible = false
                 location.isPresentingDeniedAlert = false
             }
-            #endif
             .interactiveDismissDisabled(!store.exportProgress.isEmpty)
         }
     }
 
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        private var caffeinateToggle: some View {
-            let isCaffeinateEnabled = settings.isCaffeinateEnabled
-            return Toggle("Keep Running in Background", isOn: Binding {
-                isCaffeinateEnabled
-            } set: { isEnabled in
-                location.setCaffeinateEnabled(isEnabled)
-            })
-        }
-    #endif
+    private var caffeinateToggle: some View {
+        let isCaffeinateEnabled = settings.isCaffeinateEnabled
+        return Toggle("Keep Running in Background", isOn: Binding {
+            isCaffeinateEnabled
+        } set: { isEnabled in
+            location.setCaffeinateEnabled(isEnabled)
+        })
+    }
 }

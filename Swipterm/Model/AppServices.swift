@@ -2,9 +2,7 @@ import Foundation
 
 final class AppServices {
     let settings: AppSettings
-    #if DEBUG || SIDELOAD || TESTFLIGHT
-        let location: HostLocation
-    #endif
+    let location: HostLocation
     let pasteStaging = HostPasteStaging()
     let fonts: ImportedFontStore
     let catalog = LinuxDistributionCatalogStore()
@@ -22,9 +20,7 @@ final class AppServices {
         let database = AppDatabase.open()
         let preferences = PreferenceStore(database: database)
         settings = AppSettings(store: preferences)
-        #if DEBUG || SIDELOAD || TESTFLIGHT
-            location = HostLocation(settings: settings)
-        #endif
+        location = HostLocation(settings: settings)
         fonts = ImportedFontStore(settings: settings)
         containers = ContainerStore(preferences: preferences, database: database)
         powerUsage = PowerUsageStore(database: database)
@@ -49,7 +45,7 @@ final class AppServices {
                 powerUsage: powerUsage
             )
             system = LinuxSystem(store: containers, location: location, powerUsage: powerUsage, portForwarding: portForwarding, host: host)
-        #elseif TESTFLIGHT
+        #else
             host = AppHostIntegration(
                 store: containers,
                 settings: settings,
@@ -62,18 +58,6 @@ final class AppServices {
                 powerUsage: powerUsage
             )
             system = LinuxSystem(store: containers, location: location, powerUsage: powerUsage, portForwarding: portForwarding, host: host)
-        #else
-            host = AppHostIntegration(
-                store: containers,
-                settings: settings,
-                fonts: fonts,
-                hostMounts: hostMounts,
-                clipboard: clipboard,
-                pasteStaging: pasteStaging,
-                catalog: catalog,
-                powerUsage: powerUsage
-            )
-            system = LinuxSystem(store: containers, powerUsage: powerUsage, portForwarding: portForwarding, host: host)
         #endif
         let sessionManager = TerminalSessionManager(services: self)
         self.sessionManager = sessionManager
