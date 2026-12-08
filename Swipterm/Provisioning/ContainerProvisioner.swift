@@ -12,6 +12,13 @@ nonisolated enum ContainerProvisioner {
         let kernel: ContainerKernel
     }
 
+    struct SetupOverride {
+        let environment: [String: String]
+        let prelude: String
+    }
+
+    nonisolated(unsafe) static var setupOverride: SetupOverride?
+
     static let path = "/run/wrappers/bin:/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/run/host-bin"
 
     static func interpreter(for release: OSRelease?, read: (String) throws -> Data?) throws -> String {
@@ -67,10 +74,13 @@ nonisolated enum ContainerProvisioner {
             environment["SWIPTERM_NIXOS_CONFIGURATION"] = nixOSConfiguration(stateVersion: release?.versionID ?? "")
             environment["SWIPTERM_NIXOS_MODULE"] = nixOSModule(request)
         }
+        if let setupOverride {
+            environment.merge(setupOverride.environment) { $1 }
+        }
 
         return LinuxProcess.Configuration(
             executablePath: interpreter,
-            arguments: ["-c", setupScript, "swipterm-setup"],
+            arguments: ["-c", (setupOverride?.prelude ?? "") + setupScript, "swipterm-setup"],
             environment: environment,
             workingDirectory: "/",
             standardInput: .null,

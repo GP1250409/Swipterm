@@ -7,6 +7,7 @@
 <p align="center">A Linux environment and Ghostty-based terminal for iOS.</p>
 
 <p align="center">
+  <a href="https://apps.apple.com/us/app/swipterm/id6838384156"><img src="assets/readme/app-store-badge.svg" alt="Download on the App Store" height="40"></a>
   <a href="https://testflight.apple.com/join/Sqgw9nc5"><img src="assets/readme/testflight-badge.svg" alt="Join the beta on TestFlight" height="40"></a>
   <a href="https://github.com/swipt-automation/Swipterm/releases/latest"><img src="assets/readme/github-releases-badge.svg" alt="Get it on GitHub Releases" height="40"></a>
 </p>
@@ -19,6 +20,10 @@
 - **Native Ghostty terminal**: Built on `libghostty` with native iOS host integration.
 
 ## Installation
+
+### App Store
+
+Download Swipterm on the [App Store](https://apps.apple.com/us/app/swipterm/id6838384156).
 
 ### TestFlight
 
