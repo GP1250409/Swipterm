@@ -37,6 +37,11 @@ final class LinuxSystem {
     private static let maxBootReboots = 2
     private static let usageCheckpointInterval: TimeInterval = 120
     private static let usageCheckpointMinimumCPUNanoseconds: UInt64 = 100_000_000
+    #if DEBUG || SIDELOAD
+        private static let blocksDevicePairing = false
+    #else
+        private static let blocksDevicePairing = true
+    #endif
 
     private(set) var state: State = .checking {
         didSet {
@@ -247,7 +252,13 @@ final class LinuxSystem {
         #if DEBUG || SIDELOAD
             UnsandboxedPlatform.removeMemoryLimit()
         #endif
-        let configuration = LinuxRuntime.Configuration(root: root, initMode: .managed, kernel: ContainerKernel.swipterm.runtimeKernel, hostname: hostname)
+        let configuration = LinuxRuntime.Configuration(
+            root: root,
+            initMode: .managed,
+            kernel: ContainerKernel.swipterm.runtimeKernel,
+            hostname: hostname,
+            blocksDevicePairing: Self.blocksDevicePairing
+        )
         let store = store
         let managed = try await LinuxRuntime.boot(configuration) { runtime in
             try await runtime.fileSystem.writeFile("/etc/hostname", contents: Data("\(hostname)\n".utf8), permissions: 0o644)
@@ -520,6 +531,7 @@ final class LinuxSystem {
             kernel: kernel,
             hostname: metadata.name,
             forwarding: portForwarding.forwarding(in: container.id),
+            blocksDevicePairing: Self.blocksDevicePairing,
             consoleOutput: { data in
                 let chunk = normalizer.normalize(data)
                 guard !chunk.isEmpty else { return }
