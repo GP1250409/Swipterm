@@ -160,6 +160,15 @@ struct TerminalSurfaceView: View {
             controller = state.controller
             configuration = state.configuration
             self.delegate = delegate
+            var accessoryStyle = inputAccessoryStyle
+            let originalKeyBackground = accessoryStyle.regularBackground
+            accessoryStyle.regularBackground = UIColor { traits in
+                if traits.userInterfaceStyle == .dark {
+                    return UIColor(red: 96.0 / 255, green: 100.0 / 255, blue: 109.0 / 255, alpha: 1)
+                }
+                return originalKeyBackground.resolvedColor(with: traits)
+            }
+            inputAccessoryStyle = accessoryStyle
             refreshAccessoryItems()
         }
 
