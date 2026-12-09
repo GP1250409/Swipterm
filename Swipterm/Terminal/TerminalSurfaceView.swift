@@ -491,16 +491,44 @@ struct TerminalSurfaceView: View {
         }
 
         private func animateAccessoryPress(_ button: UIButton, pressed: Bool) {
-            if UIAccessibility.isReduceMotionEnabled {
+            let layer = button.layer
+            let reduceMotion = UIAccessibility.isReduceMotionEnabled
+            let duration = pressed ? 0.08 : 0.14
+            let previousOpacity = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
+            let opacity: Float = pressed ? 0.46 : 0
+
+            // Ghostty clips its key caps by default. Let the shadow extend outside
+            // the cap, but leave the scroll view and accessory bar clipping intact.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.masksToBounds = false
+            layer.shadowColor = UIColor(white: 0.13, alpha: 1).cgColor
+            layer.shadowOffset = CGSize(width: 0, height: 2)
+            layer.shadowRadius = 3
+            layer.shadowPath = UIBezierPath(roundedRect: button.bounds, cornerRadius: layer.cornerRadius).cgPath
+            layer.shadowOpacity = opacity
+            CATransaction.commit()
+
+            let animationKey = "swipterm.accessory.shadow"
+            layer.removeAnimation(forKey: animationKey)
+            if reduceMotion {
                 button.transform = .identity
                 return
             }
+
+            let shadow = CABasicAnimation(keyPath: "shadowOpacity")
+            shadow.fromValue = previousOpacity
+            shadow.toValue = opacity
+            shadow.duration = duration
+            shadow.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(shadow, forKey: animationKey)
+
             UIView.animate(
-                withDuration: pressed ? 0.09 : 0.15,
+                withDuration: duration,
                 delay: 0,
                 options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]
             ) {
-                button.transform = pressed ? CGAffineTransform(scaleX: 0.90, y: 0.90) : .identity
+                button.transform = pressed ? CGAffineTransform(scaleX: 1.09, y: 1.09) : .identity
             }
         }
 
