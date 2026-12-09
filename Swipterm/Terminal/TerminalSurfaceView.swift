@@ -93,7 +93,6 @@ struct TerminalSurfaceView: View {
         private static let accessoryShortcutActionID = UIAction.Identifier("swipterm.accessory.shortcut")
         private static let functionPageLabel = "Fn"
         private static let normalPageLabel = "ABC"
-        private static let expandDetailsLabel = KeyboardShortcutOrder.expandDetailsKey
         private static let functionKeys: [TerminalKey] = [
             .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f10, .f11, .f12,
         ]
@@ -180,14 +179,11 @@ struct TerminalSurfaceView: View {
             let items: [TerminalInputAccessoryItem]
             switch accessoryPage {
             case .standard:
-                let defaults = [Self.shortcutItem(Self.expandDetailsLabel)] + TerminalInputAccessoryItem.defaultItems
-                let itemsByTitle = Dictionary(defaults.compactMap { item in item.title.map { ($0, item) } },
-                                              uniquingKeysWith: { first, _ in first })
-                var ordered = keys.compactMap { itemsByTitle[$0] }.makeIterator()
-                // Separators are decorative; keep their slots while the keys move.
-                items = [Self.shortcutItem(Self.functionPageLabel)] + defaults.compactMap { item in
-                    item == .divider ? TerminalInputAccessoryItem.divider : ordered.next()
-                }
+                let itemsByTitle = Dictionary(
+                    TerminalInputAccessoryItem.defaultItems.compactMap { item in item.title.map { ($0, item) } },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                items = [Self.shortcutItem(Self.functionPageLabel)] + keys.compactMap { itemsByTitle[$0] }
             case .function:
                 items = [Self.shortcutItem(Self.normalPageLabel)] + keys.map { Self.shortcutItem($0) }
             }
@@ -460,21 +456,11 @@ struct TerminalSurfaceView: View {
             case Self.normalPageLabel:
                 selectAccessoryPage(functions: false)
             default:
-                let key: TerminalKey
-                let modifiers: TerminalInputModifiers
-                if label == Self.expandDetailsLabel {
-                    key = .o
-                    modifiers = .ctrl
-                } else if let functionKey = Self.functionKeysByLabel[label] {
-                    key = functionKey
-                    modifiers = []
-                } else {
-                    return
-                }
+                guard let key = Self.functionKeysByLabel[label] else { return }
                 if markedTextRange != nil {
                     unmarkText()
                 }
-                _ = withSuperInput { _ = sendKey(key, modifiers: modifiers) }
+                _ = withSuperInput { _ = sendKey(key) }
                 forgetTypedText()
             }
         }
@@ -483,7 +469,7 @@ struct TerminalSurfaceView: View {
             if let button = root as? UIButton {
                 let label = button.accessibilityLabel
                 if let label, label == Self.functionPageLabel || label == Self.normalPageLabel ||
-                    label == Self.expandDetailsLabel || Self.functionKeysByLabel[label] != nil
+                    Self.functionKeysByLabel[label] != nil
                 {
                     // These are display labels, never literal input. Replace Ghostty's symbol action.
                     var hasCustomAction = false
