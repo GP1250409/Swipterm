@@ -465,7 +465,7 @@ struct TerminalSurfaceView: View {
             }
         }
 
-        private let accessoryImpact = UIImpactFeedbackGenerator(style: .light)
+        private let accessoryImpact = UIImpactFeedbackGenerator(style: .soft)
 
         private final class AccessoryPressedFill: UIView {}
 
@@ -507,7 +507,7 @@ struct TerminalSurfaceView: View {
         }
 
         @objc private func accessoryPressBegan(_ button: UIButton) {
-            accessoryImpact.impactOccurred()
+            accessoryImpact.impactOccurred(intensity: 0.55)
             animateAccessoryPress(button, pressed: true)
         }
 
@@ -525,18 +525,19 @@ struct TerminalSurfaceView: View {
             fill.layer.cornerRadius = layer.cornerRadius
             fill.layer.cornerCurve = layer.cornerCurve
             let reduceMotion = UIAccessibility.isReduceMotionEnabled
-            let duration = pressed ? 0.08 : 0.14
+            let isDark = button.traitCollection.userInterfaceStyle == .dark
+            let duration = pressed ? 0.10 : 0.24
             let previousOpacity = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
-            let opacity: Float = pressed ? 0.46 : 0
+            let opacity: Float = pressed ? (isDark ? 0.64 : 0.46) : 0
 
             // Ghostty clips its key caps by default. Let the shadow extend outside
             // the cap, but leave the scroll view and accessory bar clipping intact.
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.masksToBounds = false
-            layer.shadowColor = UIColor(white: 0.13, alpha: 1).cgColor
-            layer.shadowOffset = CGSize(width: 0, height: 2)
-            layer.shadowRadius = 3
+            layer.shadowColor = (isDark ? UIColor(white: 0.92, alpha: 1) : UIColor(white: 0.13, alpha: 1)).cgColor
+            layer.shadowOffset = CGSize(width: 0, height: isDark ? 1 : 2)
+            layer.shadowRadius = isDark ? 4 : 3
             layer.shadowPath = UIBezierPath(roundedRect: button.bounds, cornerRadius: layer.cornerRadius).cgPath
             layer.shadowOpacity = opacity
             CATransaction.commit()
@@ -559,13 +560,24 @@ struct TerminalSurfaceView: View {
             shadow.timingFunction = CAMediaTimingFunction(name: .easeOut)
             layer.add(shadow, forKey: animationKey)
 
-            UIView.animate(
-                withDuration: duration,
-                delay: 0,
-                options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]
-            ) {
-                button.transform = pressed ? CGAffineTransform(scaleX: 1.20, y: 1.20) : .identity
-                if !pressed { fill.alpha = 0 }
+            let options: UIView.AnimationOptions = [.beginFromCurrentState, .allowUserInteraction]
+            if pressed {
+                UIView.animate(withDuration: duration, delay: 0, options: options.union(.curveEaseOut)) {
+                    button.transform = CGAffineTransform(scaleX: 1.20, y: 1.20)
+                }
+            } else {
+                UIView.animate(
+                    withDuration: duration,
+                    delay: 0,
+                    usingSpringWithDamping: 0.76,
+                    initialSpringVelocity: 0,
+                    options: options
+                ) {
+                    button.transform = .identity
+                }
+                UIView.animate(withDuration: 0.16, delay: 0, options: options.union(.curveEaseOut)) {
+                    fill.alpha = 0
+                }
             }
         }
 
