@@ -458,12 +458,20 @@ struct TerminalSurfaceView: View {
             }
         }
 
-        private func handleAccessoryShortcut(_ label: String) {
+        private func handleAccessoryShortcut(_ label: String, button: UIButton) {
             switch label {
-            case Self.functionPageLabel:
-                selectAccessoryPage(functions: true)
-            case Self.normalPageLabel:
-                selectAccessoryPage(functions: false)
+            case Self.functionPageLabel, Self.normalPageLabel:
+                // Rebuilding the bar removes the tapped key. Show its press before switching.
+                let delay = accessoryPressTimeRemaining(for: button)
+                if delay > 0 {
+                    Task { [weak self, weak button] in
+                        try? await Task.sleep(seconds: delay)
+                        guard !Task.isCancelled, let self, button?.window != nil else { return }
+                        selectAccessoryPage(functions: label == Self.functionPageLabel)
+                    }
+                } else {
+                    selectAccessoryPage(functions: label == Self.functionPageLabel)
+                }
             default:
                 guard let key = Self.functionKeysByLabel[label] else { return }
                 if markedTextRange != nil {
@@ -476,7 +484,12 @@ struct TerminalSurfaceView: View {
 
         private let accessoryImpact = UIImpactFeedbackGenerator(style: .soft)
 
-        private final class AccessoryPressedFill: UIView {}
+        private static let accessoryMinimumPressDuration: TimeInterval = 0.17
+
+        private final class AccessoryPressedFill: UIView {
+            var pressedAt: CFTimeInterval?
+            var releaseTask: Task<Void, Never>?
+        }
 
         private func pressedFill(for button: UIButton) -> AccessoryPressedFill {
             if let fill = button.subviews.first(where: { $0 is AccessoryPressedFill }) as? AccessoryPressedFill {
@@ -511,20 +524,56 @@ struct TerminalSurfaceView: View {
                 .contains(NSStringFromSelector(#selector(accessoryPressBegan(_:)))) != true else { return }
             button.addTarget(self, action: #selector(accessoryPressBegan(_:)), for: .touchDown)
             button.addTarget(self, action: #selector(accessoryPressReentered(_:)), for: .touchDragEnter)
-            button.addTarget(self, action: #selector(accessoryPressEnded(_:)),
-                             for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+            button.addTarget(self, action: #selector(accessoryPressEnded(_:)), for: .touchUpInside)
+            button.addTarget(self, action: #selector(accessoryPressCancelled(_:)),
+                             for: [.touchUpOutside, .touchCancel, .touchDragExit])
         }
 
         @objc private func accessoryPressBegan(_ button: UIButton) {
             accessoryImpact.impactOccurred(intensity: 0.55)
-            animateAccessoryPress(button, pressed: true)
+            beginAccessoryPress(button)
         }
 
         @objc private func accessoryPressReentered(_ button: UIButton) {
+            beginAccessoryPress(button)
+        }
+
+        private func beginAccessoryPress(_ button: UIButton) {
+            let fill = pressedFill(for: button)
+            fill.releaseTask?.cancel()
+            fill.releaseTask = nil
+            fill.pressedAt = CACurrentMediaTime()
             animateAccessoryPress(button, pressed: true)
         }
 
+        private func accessoryPressTimeRemaining(for button: UIButton) -> TimeInterval {
+            guard let start = pressedFill(for: button).pressedAt else { return 0 }
+            return max(0, Self.accessoryMinimumPressDuration - (CACurrentMediaTime() - start))
+        }
+
         @objc private func accessoryPressEnded(_ button: UIButton) {
+            let fill = pressedFill(for: button)
+            fill.releaseTask?.cancel()
+            let delay = accessoryPressTimeRemaining(for: button)
+            guard delay > 0 else {
+                accessoryPressCancelled(button)
+                return
+            }
+            // Delay only the visuals, not the terminal input on touch-up.
+            fill.releaseTask = Task { [weak self, weak button, weak fill] in
+                try? await Task.sleep(seconds: delay)
+                guard !Task.isCancelled, let self, let button, let fill else { return }
+                fill.releaseTask = nil
+                fill.pressedAt = nil
+                animateAccessoryPress(button, pressed: false)
+            }
+        }
+
+        @objc private func accessoryPressCancelled(_ button: UIButton) {
+            let fill = pressedFill(for: button)
+            fill.releaseTask?.cancel()
+            fill.releaseTask = nil
+            fill.pressedAt = nil
             animateAccessoryPress(button, pressed: false)
         }
 
@@ -611,8 +660,9 @@ struct TerminalSurfaceView: View {
                         for action in existingActions {
                             button.removeAction(action, for: .touchUpInside)
                         }
-                        button.addAction(UIAction(identifier: Self.accessoryShortcutActionID) { [weak self] _ in
-                            self?.handleAccessoryShortcut(label)
+                        button.addAction(UIAction(identifier: Self.accessoryShortcutActionID) { [weak self, weak button] _ in
+                            guard let button else { return }
+                            self?.handleAccessoryShortcut(label, button: button)
                         }, for: .touchUpInside)
                     }
                 } else if label == TerminalInputAccessoryItem.paste.title {
