@@ -10,14 +10,12 @@ nonisolated struct KeyboardShortcutOrder: Codable, Equatable, Sendable {
         var defaultKeys: [String] {
             switch self {
             case .standard:
-                [KeyboardShortcutOrder.expandDetailsKey] + TerminalInputAccessoryItem.defaultItems.compactMap(\.title)
+                TerminalInputAccessoryItem.defaultItems.compactMap(\.title)
             case .function:
-                [KeyboardShortcutOrder.expandDetailsKey] + (1 ... 12).map { "F\($0)" }
+                (1 ... 12).map { "F\($0)" }
             }
         }
     }
-
-    static let expandDetailsKey = "Ctrl+O"
 
     var standard: [String] = []
     var function: [String] = []
