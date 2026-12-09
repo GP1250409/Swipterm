@@ -465,10 +465,49 @@ struct TerminalSurfaceView: View {
             }
         }
 
+        private let accessoryImpact = UIImpactFeedbackGenerator(style: .light)
+
+        private func bindAccessoryPressFeedback(to button: UIButton) {
+            // Target-action is separate from the UIActions that route terminal input.
+            guard button.actions(forTarget: self, forControlEvent: .touchDown)?
+                .contains(NSStringFromSelector(#selector(accessoryPressBegan(_:)))) != true else { return }
+            button.addTarget(self, action: #selector(accessoryPressBegan(_:)), for: .touchDown)
+            button.addTarget(self, action: #selector(accessoryPressReentered(_:)), for: .touchDragEnter)
+            button.addTarget(self, action: #selector(accessoryPressEnded(_:)),
+                             for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+        }
+
+        @objc private func accessoryPressBegan(_ button: UIButton) {
+            accessoryImpact.impactOccurred()
+            animateAccessoryPress(button, pressed: true)
+        }
+
+        @objc private func accessoryPressReentered(_ button: UIButton) {
+            animateAccessoryPress(button, pressed: true)
+        }
+
+        @objc private func accessoryPressEnded(_ button: UIButton) {
+            animateAccessoryPress(button, pressed: false)
+        }
+
+        private func animateAccessoryPress(_ button: UIButton, pressed: Bool) {
+            if UIAccessibility.isReduceMotionEnabled {
+                button.transform = .identity
+                return
+            }
+            UIView.animate(
+                withDuration: pressed ? 0.09 : 0.15,
+                delay: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]
+            ) {
+                button.transform = pressed ? CGAffineTransform(scaleX: 0.90, y: 0.90) : .identity
+            }
+        }
+
         private func rebindAccessoryButtons(in root: UIView) {
-            if let button = root as? UIButton {
-                let label = button.accessibilityLabel
-                if let label, label == Self.functionPageLabel || label == Self.normalPageLabel ||
+            if let button = root as? UIButton, let label = button.accessibilityLabel {
+                bindAccessoryPressFeedback(to: button)
+                if label == Self.functionPageLabel || label == Self.normalPageLabel ||
                     Self.functionKeysByLabel[label] != nil
                 {
                     // These are display labels, never literal input. Replace Ghostty's symbol action.
@@ -516,7 +555,7 @@ struct TerminalSurfaceView: View {
                             paste(nil)
                         }, for: .touchUpInside)
                     }
-                } else if let label, let arrowKey = Self.arrowAccessoryKeys[label] {
+                } else if let arrowKey = Self.arrowAccessoryKeys[label] {
                     var hasCustomAction = false
                     var existingActions: [UIAction] = []
                     button.enumerateEventHandlers { action, _, event, _ in
@@ -586,7 +625,7 @@ struct TerminalSurfaceView: View {
                             accessoryArrowDidRepeat = false
                         }, for: [.touchUpOutside, .touchCancel])
                     }
-                } else if let label, !Self.modifierAccessoryLabels.contains(label) {
+                } else if !Self.modifierAccessoryLabels.contains(label) {
                     var hasWrappedActions = false
                     var existingActions: [UIAction] = []
                     button.enumerateEventHandlers { action, _, event, _ in
