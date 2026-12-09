@@ -467,6 +467,35 @@ struct TerminalSurfaceView: View {
 
         private let accessoryImpact = UIImpactFeedbackGenerator(style: .light)
 
+        private final class AccessoryPressedFill: UIView {}
+
+        private func pressedFill(for button: UIButton) -> AccessoryPressedFill {
+            if let fill = button.subviews.first(where: { $0 is AccessoryPressedFill }) as? AccessoryPressedFill {
+                return fill
+            }
+            let fill = AccessoryPressedFill()
+            fill.isUserInteractionEnabled = false
+            fill.isAccessibilityElement = false
+            fill.alpha = 0
+            // An opaque fill gives the pressed cap a distinct color without
+            // replacing Ghostty's normal, active, or locked modifier colors.
+            fill.backgroundColor = UIColor { traits in
+                if traits.userInterfaceStyle == .dark {
+                    return UIColor(red: 0.26, green: 0.27, blue: 0.30, alpha: 1)
+                }
+                return UIColor(red: 0.66, green: 0.67, blue: 0.71, alpha: 1)
+            }
+            fill.translatesAutoresizingMaskIntoConstraints = false
+            button.insertSubview(fill, at: 0)
+            NSLayoutConstraint.activate([
+                fill.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+                fill.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+                fill.topAnchor.constraint(equalTo: button.topAnchor),
+                fill.bottomAnchor.constraint(equalTo: button.bottomAnchor),
+            ])
+            return fill
+        }
+
         private func bindAccessoryPressFeedback(to button: UIButton) {
             // Target-action is separate from the UIActions that route terminal input.
             guard button.actions(forTarget: self, forControlEvent: .touchDown)?
@@ -492,6 +521,9 @@ struct TerminalSurfaceView: View {
 
         private func animateAccessoryPress(_ button: UIButton, pressed: Bool) {
             let layer = button.layer
+            let fill = pressedFill(for: button)
+            fill.layer.cornerRadius = layer.cornerRadius
+            fill.layer.cornerCurve = layer.cornerCurve
             let reduceMotion = UIAccessibility.isReduceMotionEnabled
             let duration = pressed ? 0.08 : 0.14
             let previousOpacity = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
@@ -511,6 +543,10 @@ struct TerminalSurfaceView: View {
 
             let animationKey = "swipterm.accessory.shadow"
             layer.removeAnimation(forKey: animationKey)
+            // Change the cap color immediately on touch-down, even for very quick taps.
+            if pressed || reduceMotion {
+                fill.alpha = pressed ? 1 : 0
+            }
             if reduceMotion {
                 button.transform = .identity
                 return
@@ -528,7 +564,8 @@ struct TerminalSurfaceView: View {
                 delay: 0,
                 options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]
             ) {
-                button.transform = pressed ? CGAffineTransform(scaleX: 1.09, y: 1.09) : .identity
+                button.transform = pressed ? CGAffineTransform(scaleX: 1.20, y: 1.20) : .identity
+                if !pressed { fill.alpha = 0 }
             }
         }
 
