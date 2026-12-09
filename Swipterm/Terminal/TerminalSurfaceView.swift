@@ -135,6 +135,10 @@ struct TerminalSurfaceView: View {
         private var accessoryPage: KeyboardShortcutOrder.Page = .standard
         private var accessoryArrowRepeatTask: Task<Void, Never>?
         private var accessoryArrowDidRepeat = false
+        private var accessoryDisplayLink: CADisplayLink?
+        private var accessoryDisplayProxy: AccessorySpringDisplayProxy?
+        private var accessoryLastTick: CFTimeInterval = 0
+        private var accessorySpringEntries: [AccessorySpringEntry] = []
         private var floatingCursorAnchor: CGPoint?
         private var floatingCursorModifiers: TerminalInputModifiers?
         private var floatingCursorDidMove = false
@@ -238,6 +242,7 @@ struct TerminalSurfaceView: View {
                 accessoryArrowRepeatTask?.cancel()
                 accessoryArrowRepeatTask = nil
                 accessoryArrowDidRepeat = false
+                pauseAccessorySprings()
                 floatingCursorAnchor = nil
                 floatingCursorModifiers = nil
                 floatingCursorDidMove = false
@@ -276,6 +281,7 @@ struct TerminalSurfaceView: View {
                 accessoryArrowRepeatTask?.cancel()
                 accessoryArrowRepeatTask = nil
                 accessoryArrowDidRepeat = false
+                pauseAccessorySprings()
                 floatingCursorAnchor = nil
                 floatingCursorModifiers = nil
                 floatingCursorDidMove = false
@@ -484,11 +490,107 @@ struct TerminalSurfaceView: View {
 
         private let accessoryImpact = UIImpactFeedbackGenerator(style: .soft)
 
-        private static let accessoryMinimumPressDuration: TimeInterval = 0.17
+        private static let accessoryMinimumPressDuration: TimeInterval = 0.10
+
+        private struct AccessoryJellySpring: Sendable {
+            var x: CGFloat
+            var v: CGFloat = 0
+            var target: CGFloat
+            let omega: CGFloat
+            let zeta: CGFloat
+
+            mutating func step(dt: CGFloat) {
+                let k = omega * omega
+                let c = 2 * zeta * omega
+                let n = max(1, Int(ceil(dt / 0.002)))
+                let h = dt / CGFloat(n)
+                for _ in 0..<n {
+                    let x1 = x
+                    let v1 = v
+                    let a1 = -k * (x1 - target) - c * v1
+
+                    let x2 = x1 + 0.5 * h * v1
+                    let v2 = v1 + 0.5 * h * a1
+                    let a2 = -k * (x2 - target) - c * v2
+
+                    let x3 = x1 + 0.5 * h * v2
+                    let v3 = v1 + 0.5 * h * a2
+                    let a3 = -k * (x3 - target) - c * v3
+
+                    let x4 = x1 + h * v3
+                    let v4 = v1 + h * a3
+                    let a4 = -k * (x4 - target) - c * v4
+
+                    x += (h / 6) * (v1 + 2 * v2 + 2 * v3 + v4)
+                    v += (h / 6) * (a1 + 2 * a2 + 2 * a3 + a4)
+                }
+            }
+
+            var isSettled: Bool {
+                abs(x - target) < 0.0008 && abs(v) < 0.002
+            }
+        }
 
         private final class AccessoryPressedFill: UIView {
             var pressedAt: CFTimeInterval?
             var releaseTask: Task<Void, Never>?
+            var isPressed = false
+            var dragOriginInSuperview: CGPoint?
+            var pressSpring = AccessoryJellySpring(x: 1, target: 1, omega: 16, zeta: 0.60)
+            var stretchXSpring = AccessoryJellySpring(x: 1, target: 1, omega: 17, zeta: 0.42)
+            var stretchYSpring = AccessoryJellySpring(x: 1, target: 1, omega: 12, zeta: 0.34)
+            var slideXSpring = AccessoryJellySpring(x: 0, target: 0, omega: 17, zeta: 0.42)
+            var slideYSpring = AccessoryJellySpring(x: 0, target: 0, omega: 12, zeta: 0.34)
+            var fillSpring = AccessoryJellySpring(x: 0, target: 0, omega: 24, zeta: 1.0)
+
+            var allSettled: Bool {
+                pressSpring.isSettled &&
+                    stretchXSpring.isSettled &&
+                    stretchYSpring.isSettled &&
+                    slideXSpring.isSettled &&
+                    slideYSpring.isSettled &&
+                    fillSpring.isSettled
+            }
+
+            func resetToRest() {
+                isPressed = false
+                pressedAt = nil
+                dragOriginInSuperview = nil
+                pressSpring.x = 1; pressSpring.v = 0; pressSpring.target = 1
+                stretchXSpring.x = 1; stretchXSpring.v = 0; stretchXSpring.target = 1
+                stretchYSpring.x = 1; stretchYSpring.v = 0; stretchYSpring.target = 1
+                slideXSpring.x = 0; slideXSpring.v = 0; slideXSpring.target = 0
+                slideYSpring.x = 0; slideYSpring.v = 0; slideYSpring.target = 0
+                fillSpring.x = 0; fillSpring.v = 0; fillSpring.target = 0
+            }
+        }
+
+        @MainActor
+        private final class AccessorySpringEntry {
+            weak var button: UIButton?
+            weak var fill: AccessoryPressedFill?
+
+            init(button: UIButton, fill: AccessoryPressedFill) {
+                self.button = button
+                self.fill = fill
+            }
+        }
+
+        @MainActor
+        private final class AccessorySpringDisplayProxy: NSObject {
+            weak var owner: SurfaceView?
+
+            init(owner: SurfaceView) {
+                self.owner = owner
+            }
+
+            @objc func tick(_ link: CADisplayLink) {
+                guard let owner else {
+                    link.invalidate()
+                    return
+                }
+                owner.stepAccessorySprings(link)
+            }
         }
 
         private func pressedFill(for button: UIButton) -> AccessoryPressedFill {
@@ -521,28 +623,77 @@ struct TerminalSurfaceView: View {
         private func bindAccessoryPressFeedback(to button: UIButton) {
             // Target-action is separate from the UIActions that route terminal input.
             guard button.actions(forTarget: self, forControlEvent: .touchDown)?
-                .contains(NSStringFromSelector(#selector(accessoryPressBegan(_:)))) != true else { return }
-            button.addTarget(self, action: #selector(accessoryPressBegan(_:)), for: .touchDown)
-            button.addTarget(self, action: #selector(accessoryPressReentered(_:)), for: .touchDragEnter)
+                .contains(NSStringFromSelector(#selector(accessoryPressBegan(_:forEvent:)))) != true else { return }
+            button.addTarget(self, action: #selector(accessoryPressBegan(_:forEvent:)), for: .touchDown)
+            button.addTarget(self, action: #selector(accessoryPressReentered(_:forEvent:)), for: .touchDragEnter)
+            button.addTarget(self, action: #selector(accessoryPressDragged(_:forEvent:)), for: .touchDragInside)
             button.addTarget(self, action: #selector(accessoryPressEnded(_:)), for: .touchUpInside)
             button.addTarget(self, action: #selector(accessoryPressCancelled(_:)),
                              for: [.touchUpOutside, .touchCancel, .touchDragExit])
+            if button.gestureRecognizers?.contains(where: { $0 is UIHoverGestureRecognizer }) != true {
+                let hover = UIHoverGestureRecognizer(target: self, action: #selector(accessoryHoverChanged(_:)))
+                button.addGestureRecognizer(hover)
+            }
         }
 
-        @objc private func accessoryPressBegan(_ button: UIButton) {
+        @objc private func accessoryPressBegan(_ button: UIButton, forEvent event: UIEvent) {
             accessoryImpact.impactOccurred(intensity: 0.55)
-            beginAccessoryPress(button)
+            let origin = event.touches(for: button)?.first?.location(in: button.superview)
+            beginAccessoryPress(button, originInSuperview: origin)
         }
 
-        @objc private func accessoryPressReentered(_ button: UIButton) {
-            beginAccessoryPress(button)
+        @objc private func accessoryPressReentered(_ button: UIButton, forEvent event: UIEvent) {
+            let origin = event.touches(for: button)?.first?.location(in: button.superview)
+            beginAccessoryPress(button, originInSuperview: origin)
         }
 
-        private func beginAccessoryPress(_ button: UIButton) {
+        @objc private func accessoryPressDragged(_ button: UIButton, forEvent event: UIEvent) {
+            let fill = pressedFill(for: button)
+            guard fill.isPressed,
+                  !UIAccessibility.isReduceMotionEnabled,
+                  let container = button.superview,
+                  let point = event.touches(for: button)?.first?.location(in: container)
+            else { return }
+            let origin = fill.dragOriginInSuperview ?? point
+            fill.dragOriginInSuperview = origin
+            fill.slideXSpring.target = max(-4.5, min(4.5, (point.x - origin.x) * 0.22))
+            fill.slideYSpring.target = max(-4.5, min(4.5, (point.y - origin.y) * 0.22))
+            registerAccessorySpring(button: button, fill: fill)
+        }
+
+        @objc private func accessoryHoverChanged(_ recognizer: UIHoverGestureRecognizer) {
+            guard let button = recognizer.view as? UIButton,
+                  let container = button.superview
+            else { return }
+            let fill = pressedFill(for: button)
+            guard !fill.isPressed else { return }
+            switch recognizer.state {
+            case .began, .changed:
+                guard !UIAccessibility.isReduceMotionEnabled else { return }
+                let point = recognizer.location(in: container)
+                let halfW = max(1, button.bounds.width * 0.5)
+                let halfH = max(1, button.bounds.height * 0.5)
+                let nx = max(-1, min(1, (point.x - button.center.x) / halfW))
+                let ny = max(-1, min(1, (point.y - button.center.y) / halfH))
+                fill.slideXSpring.target = nx * 4.0
+                fill.slideYSpring.target = ny * 4.0
+                configureAccessoryShadowLayer(for: button, fill: fill)
+                registerAccessorySpring(button: button, fill: fill)
+            case .ended, .cancelled:
+                fill.slideXSpring.target = 0
+                fill.slideYSpring.target = 0
+                registerAccessorySpring(button: button, fill: fill)
+            default:
+                break
+            }
+        }
+
+        private func beginAccessoryPress(_ button: UIButton, originInSuperview: CGPoint?) {
             let fill = pressedFill(for: button)
             fill.releaseTask?.cancel()
             fill.releaseTask = nil
             fill.pressedAt = CACurrentMediaTime()
+            fill.dragOriginInSuperview = originInSuperview
             animateAccessoryPress(button, pressed: true)
         }
 
@@ -577,17 +728,11 @@ struct TerminalSurfaceView: View {
             animateAccessoryPress(button, pressed: false)
         }
 
-        private func animateAccessoryPress(_ button: UIButton, pressed: Bool) {
+        private func configureAccessoryShadowLayer(for button: UIButton, fill: AccessoryPressedFill) {
             let layer = button.layer
-            let fill = pressedFill(for: button)
             fill.layer.cornerRadius = layer.cornerRadius
             fill.layer.cornerCurve = layer.cornerCurve
-            let reduceMotion = UIAccessibility.isReduceMotionEnabled
             let isDark = button.traitCollection.userInterfaceStyle == .dark
-            let duration = pressed ? 0.10 : 0.24
-            let previousOpacity = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
-            let opacity: Float = pressed ? (isDark ? 0.64 : 0.46) : 0
-
             // Ghostty clips its key caps by default. Let the shadow extend outside
             // the cap, but leave the scroll view and accessory bar clipping intact.
             CATransaction.begin()
@@ -597,46 +742,142 @@ struct TerminalSurfaceView: View {
             layer.shadowOffset = CGSize(width: 0, height: isDark ? 1 : 2)
             layer.shadowRadius = isDark ? 4 : 3
             layer.shadowPath = UIBezierPath(roundedRect: button.bounds, cornerRadius: layer.cornerRadius).cgPath
-            layer.shadowOpacity = opacity
             CATransaction.commit()
+        }
 
-            let animationKey = "swipterm.accessory.shadow"
-            layer.removeAnimation(forKey: animationKey)
-            // Change the cap color immediately on touch-down, even for very quick taps.
-            if pressed || reduceMotion {
-                fill.alpha = pressed ? 1 : 0
-            }
+        private func animateAccessoryPress(_ button: UIButton, pressed: Bool) {
+            let fill = pressedFill(for: button)
+            fill.isPressed = pressed
+            configureAccessoryShadowLayer(for: button, fill: fill)
+
+            let reduceMotion = UIAccessibility.isReduceMotionEnabled
+            let isDark = button.traitCollection.userInterfaceStyle == .dark
+            let maxOpacity: Float = isDark ? 0.64 : 0.46
+
             if reduceMotion {
+                fill.resetToRest()
+                fill.isPressed = pressed
+                fill.alpha = pressed ? 1 : 0
                 button.transform = .identity
+                button.layer.zPosition = 0
+                button.layer.shadowOpacity = pressed ? maxOpacity : 0
                 return
             }
 
-            let shadow = CABasicAnimation(keyPath: "shadowOpacity")
-            shadow.fromValue = previousOpacity
-            shadow.toValue = opacity
-            shadow.duration = duration
-            shadow.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            layer.add(shadow, forKey: animationKey)
-
-            let options: UIView.AnimationOptions = [.beginFromCurrentState, .allowUserInteraction]
             if pressed {
-                UIView.animate(withDuration: duration, delay: 0, options: options.union(.curveEaseOut)) {
-                    button.transform = CGAffineTransform(scaleX: 1.20, y: 1.20)
-                }
+                // Change the cap color immediately on touch-down, even for very quick taps.
+                fill.fillSpring.x = 1
+                fill.fillSpring.v = 0
+                fill.fillSpring.target = 1
+                fill.alpha = 1
+                button.layer.zPosition = 5
+                button.layer.shadowOpacity = maxOpacity
+
+                fill.pressSpring.target = 1.20
+                fill.stretchXSpring.target = 1.07
+                fill.stretchYSpring.target = 0.93
             } else {
-                UIView.animate(
-                    withDuration: duration,
-                    delay: 0,
-                    usingSpringWithDamping: 0.76,
-                    initialSpringVelocity: 0,
-                    options: options
-                ) {
-                    button.transform = .identity
-                }
-                UIView.animate(withDuration: 0.16, delay: 0, options: options.union(.curveEaseOut)) {
-                    fill.alpha = 0
+                fill.dragOriginInSuperview = nil
+                fill.fillSpring.target = 0
+                fill.pressSpring.target = 1.0
+                fill.stretchXSpring.target = 1.0
+                fill.stretchYSpring.target = 1.0
+                fill.slideXSpring.target = 0
+                fill.slideYSpring.target = 0
+            }
+
+            registerAccessorySpring(button: button, fill: fill)
+        }
+
+        private func registerAccessorySpring(button: UIButton, fill: AccessoryPressedFill) {
+            if !accessorySpringEntries.contains(where: { $0.button === button && $0.fill === fill }) {
+                accessorySpringEntries.append(AccessorySpringEntry(button: button, fill: fill))
+            }
+            if accessoryDisplayLink == nil {
+                let proxy = AccessorySpringDisplayProxy(owner: self)
+                let link = CADisplayLink(target: proxy, selector: #selector(AccessorySpringDisplayProxy.tick(_:)))
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                link.add(to: .main, forMode: .common)
+                accessoryDisplayProxy = proxy
+                accessoryDisplayLink = link
+                accessoryLastTick = CACurrentMediaTime()
+            } else if accessoryDisplayLink?.isPaused == true {
+                accessoryLastTick = CACurrentMediaTime()
+                accessoryDisplayLink?.isPaused = false
+            }
+        }
+
+        private func stepAccessorySprings(_ link: CADisplayLink) {
+            let now = link.timestamp > 0 ? link.timestamp : CACurrentMediaTime()
+            let dt = CGFloat(min(0.05, max(1.0 / 240.0, now - accessoryLastTick)))
+            accessoryLastTick = now
+
+            var remaining: [AccessorySpringEntry] = []
+            remaining.reserveCapacity(accessorySpringEntries.count)
+
+            for entry in accessorySpringEntries {
+                guard let button = entry.button, let fill = entry.fill, button.window != nil else { continue }
+                fill.pressSpring.step(dt: dt)
+                fill.stretchXSpring.step(dt: dt)
+                fill.stretchYSpring.step(dt: dt)
+                fill.slideXSpring.step(dt: dt)
+                fill.slideYSpring.step(dt: dt)
+                fill.fillSpring.step(dt: dt)
+
+                let fillAlpha = max(0, min(1, fill.fillSpring.x))
+                let isDark = button.traitCollection.userInterfaceStyle == .dark
+                let maxOpacity: Float = isDark ? 0.64 : 0.46
+
+                fill.alpha = fillAlpha
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                button.layer.shadowOpacity = maxOpacity * Float(fillAlpha)
+                button.layer.zPosition = (fill.isPressed || abs(fill.pressSpring.x - 1) > 0.01 || fillAlpha > 0.05) ? 5 : 0
+                CATransaction.commit()
+
+                let sx = fill.pressSpring.x * fill.stretchXSpring.x
+                let sy = fill.pressSpring.x * fill.stretchYSpring.x
+                button.transform = CGAffineTransform(translationX: fill.slideXSpring.x, y: fill.slideYSpring.x)
+                    .scaledBy(x: sx, y: sy)
+
+                if fill.allSettled {
+                    if !fill.isPressed {
+                        button.transform = .identity
+                        fill.alpha = 0
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        button.layer.shadowOpacity = 0
+                        button.layer.zPosition = 0
+                        CATransaction.commit()
+                    }
+                } else {
+                    remaining.append(entry)
                 }
             }
+
+            accessorySpringEntries = remaining
+            if accessorySpringEntries.isEmpty {
+                accessoryDisplayLink?.isPaused = true
+            }
+        }
+
+        private func pauseAccessorySprings() {
+            accessoryDisplayLink?.isPaused = true
+            for entry in accessorySpringEntries {
+                entry.fill?.releaseTask?.cancel()
+                entry.fill?.releaseTask = nil
+                entry.fill?.resetToRest()
+                entry.fill?.alpha = 0
+                if let button = entry.button {
+                    button.transform = .identity
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    button.layer.shadowOpacity = 0
+                    button.layer.zPosition = 0
+                    CATransaction.commit()
+                }
+            }
+            accessorySpringEntries.removeAll()
         }
 
         private func rebindAccessoryButtons(in root: UIView) {
